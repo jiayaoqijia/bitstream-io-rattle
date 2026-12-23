@@ -45,6 +45,8 @@ whole bytes of what was written; the bits of a byte begun are lost, as in the cr
 - `whole-padded`: what was written and then padded is whole bytes, so `into_writer` loses none of it.
 - `pack-stream` and `pack-stream-take`: the bytes that the bits of bytes make are those bytes.
 - `value-bits_of`: the `k` bits of `v < 2 ^ k` make `v`, in either endianness.
+- `first-bits-big` and `first-bits-little`: the first `r` bits of a byte make the byte shifted right by `8 - r` in big
+  endian, and its `r` low bits in little endian.
 
 **They never panic, and always end.** Every index, every shift, every subtraction and every cast is proved to be in
 range.

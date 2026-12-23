@@ -23,8 +23,11 @@ from native.Nat use pow-suc
 from std.List use append_assoc
 from std.Path use ap, refl, subst, sym, ◌∙◌
 from Rattle.bitstream_io.crate.needs use
-    impl-BitReader-a-take_bits-loop-i-preserved-goal, impl-BitWriter-put_bits-loop-i-preserved-goal,
-    impl-BitWriter-put_bits-loop-i-else-big-preserved-goal, impl-BitWriter-unary-loop-i-preserved-goal,
+    impl-BitWriter-unary-loop-i-preserved-goal, impl-BitReader-a-take_part-returns-goal,
+    impl-BitReader-a-take_bits-loop-i-preserved-goal, impl-BitReader-a-take_bits-overflow_add-v-goal,
+    impl-BitReader-a-take_bits-overflow_add-v-else-big-goal, impl-BitReader-a-across-returns-goal,
+    impl-BitReader-a-read_bytes-loop-i-preserved-goal, impl-BitReader-a-read_bytes-returns-clause-rest-goal,
+    impl-BitWriter-put_part-returns-goal, impl-BitWriter-put_bits-loop-i-preserved-goal, impl-BitWriter-put_across-returns-goal,
     impl-BitWriter-unary-returns-goal, impl-BitWriter-byte_align-loop-self-preserved-goal,
     impl-BitWriter-put_bit-returns-goal, impl-BitWriter-write_bytes-loop-x-preserved-goal,
     impl-BitReader-a-advance-returns-goal, impl-BitReader-a-read_bytes-returns-then-used-eq0-clause-bytes-goal,
@@ -34,8 +37,14 @@ from Rattle.bitstream_io.crate.needs use
     impl-BitReader-a-unary-returns-then-take_bit-stop-clause-rest-goal,
     impl-BitReader-a-unary-returns-then-count-eq4294967294-goal,
     impl-BitReader-a-unary-returns-then-count-eq4294967294-clause-rest-goal, impl-BitReader-a-unary-loop-self-preserved-goal,
-    impl-BitReader-a-read_bytes-loop-i-preserved-goal, impl-BitReader-a-read_bytes-returns-clause-bytes-goal
+    impl-BitReader-a-read_bytes-returns-clause-bytes-goal
 from Rattle.bitstream_io.specs.RoundTrip use low-bit, small-shift, snoc-bits
+from Rattle.bitstream_io.specs.RoundTrip use
+    part-big, part-little, across-big, across-little, put-across-big, put-across-little, msb-join, lsb-join, join-lt,
+    mod-mul-pow, from_msb-append, from_lsb-append, msb-split, lsb-split, msb-mod, lsb-mod
+from native.Bits use mul-two-pow-lt-two-pow, two-pow-le-two-pow, bit_and-two-pow-sub-one, two-pow-pos
+from native.List use take-add, length-take_of_le, get_elem?, length-append
+from native.Nat use mod-eq_of_lt, pow-add, div-div-eq-div-mul, mul_comm
 from Prim.Native.Nat use bit_and
 
 
@@ -46,94 +55,271 @@ pub ruleset default_tactic =
 
 -- ---- Reading k bits
 
+head-of : (B : List ℕ) (b : ℕ) → get_elem? B 0 ≡ Some b → B ≡ b ∷ drop 1 B
+head-of [] b e = absurd (cc (e))
+head-of (x ∷ B) b e = let h : x ≡ b = cc (e) in ap (λ y. y ∷ B) h
+
+drop-at : (i : ℕ) (B : List ℕ) (b : ℕ) → get_elem? B i ≡ Some b → drop i B ≡ b ∷ drop (suc i) B
+drop-at i [] b e = absurd (cc (e))
+drop-at zero (x ∷ B) b e = let h : x ≡ b = cc (e) in ap (λ y. y ∷ B) h
+drop-at (suc i) (x ∷ B) b e = drop-at i B b e
+
+part-of : (big : Bool) (u n b : ℕ) (R : List ℕ) → u + n ≤ 8
+    → value big (take n (drop u (bits_of big 8 b ++ stream big R)))
+      ≡ cond big (b / 2 ^ (8 - u - n) % 2 ^ n) (b / 2 ^ u % 2 ^ n)
+part-of true u n b R h = part-big u n b (stream true R) h
+part-of false u n b R h = part-little u n b (stream false R) h
+
+value-app : (big : Bool) (X Y : List ℕ)
+    → value big (X ++ Y) ≡ cond big (value big X * 2 ^ length Y + value big Y) (value big X + 2 ^ length X * value big Y)
+value-app true X Y = from_msb-append X Y
+value-app false X Y = from_lsb-append X Y
+
+pub impl-BitReader-a-take_part-returns {𝓁} : impl-BitReader-a-take_part-returns-goal {𝓁}
+impl-BitReader-a-take_part-returns known =
+    let F = known.fields_of-self in
+    let inv = known.invariant_of-self.within in
+    let B = F.bytes.now in
+    let big = F.big in
+    let u = F.used in
+    let n = known.if-want-left.n in
+    let b = known.element-self-bytes.value in
+    let hd : B ≡ b ∷ drop 1 B = head-of B b known.element-self-bytes.is in
+    let un : u + n ≤ 8 =
+      elim known.if-want-left.branch [
+        | inl way ↦ omega (way.n-is, way.if-want-left.is, known.left.is, known.u.is)
+        | inr way ↦ omega (way.n-is, known.left.is, known.u.is, inv.0)
+      ] in
+    let pw : 2 ^ n < 2 ^ 64 = two-pow-lt-two-pow n 64 (omega (un)) in
+    let mk : known.mask.result ≡ 2 ^ n - 1 = omega (known.mask.is, pw) in
+    let A1 = b / 2 ^ (8 - u - n) % 2 ^ n in
+    let A2 = b / 2 ^ u % 2 ^ n in
+    let pc : known.if-big.part ≡ cond big A1 A2 =
+      elim known.if-big.branch [
+        | inl way ↦
+            let lm : known.left.result - n ≡ 8 - u - n = omega (known.left.is, known.u.is) in
+            way.part-is ∙ way.part.is ∙ ap (λ m. bit_and (known.x.result / 2 ^ (known.left.result - n)) m) mk
+            ∙ bit_and-two-pow-sub-one n (known.x.result / 2 ^ (known.left.result - n))
+            ∙ ap (λ y. y / 2 ^ (known.left.result - n) % 2 ^ n) known.x.is ∙ ap (λ e. b / 2 ^ e % 2 ^ n) lm
+            ∙ sym (ap (λ c. cond c A1 A2) way.if-big.is)
+        | inr way ↦
+            way.part-is ∙ way.part.is ∙ ap (λ m. bit_and (known.x.result / 2 ^ known.u.result) m) mk
+            ∙ bit_and-two-pow-sub-one n (known.x.result / 2 ^ known.u.result)
+            ∙ ap (λ y. y / 2 ^ known.u.result % 2 ^ n) known.x.is ∙ ap (λ e. b / 2 ^ e % 2 ^ n) known.u.is
+            ∙ sym (ap (λ c. cond c A1 A2) way.if-big.is)
+      ] in
+    let v : value big (take n (drop u (stream big B))) ≡ cond big A1 A2 =
+      ap (λ l. value big (take n (drop u (stream big l)))) hd ∙ part-of big u n b (drop 1 B) un in
+    pc ∙ sym v ∙ sym (ap (λ m. value m.0 (take n m.1)) F.is)
+
+step-big : (v part i n : ℕ) → v < 2 ^ i → part < 2 ^ n → i + n ≤ 64
+    → (v * 2 ^ n % 2 ^ 64 ≡ v * 2 ^ n) × (v * 2 ^ n + part < 2 ^ (i + n)) × (2 ^ (i + n) ≤ 2 ^ 64)
+step-big v part i n hv hp h =
+    ( mod-eq_of_lt (mul-two-pow-lt-two-pow i n 64 v hv h), omega (join-lt part v n i hp hv)
+    , two-pow-le-two-pow (i + n) 64 h )
+
+step-little : (v part i n : ℕ) → v < 2 ^ i → part < 2 ^ n → i + n ≤ 64
+    → (part * 2 ^ i % 2 ^ 64 ≡ part * 2 ^ i) × (v + part * 2 ^ i < 2 ^ (n + i)) × (2 ^ (n + i) ≤ 2 ^ 64)
+step-little v part i n hv hp h =
+    ( mod-eq_of_lt (mul-two-pow-lt-two-pow n i 64 part hp (omega (h))), join-lt v part i n hv hp
+    , two-pow-le-two-pow (n + i) 64 (omega (h)) )
+
+pub impl-BitReader-a-take_bits-overflow_add-v {𝓁} : impl-BitReader-a-take_bits-overflow_add-v-goal {𝓁}
+impl-BitReader-a-take_bits-overflow_add-v known =
+    let inv = known.loop-i.invariant in
+    let E = known.take_part-got.ensures in
+    let s = step-big known.loop-i.v known.take_part-got.result.0 known.loop-i.i known.take_part-got.result.1 inv.6 E.small
+      (omega (E.count.1, known.loop-i-test.is, inv.1)) in
+    omega (s.0, s.1, s.2)
+
+pub impl-BitReader-a-take_bits-overflow_add-v-else-big {𝓁} : impl-BitReader-a-take_bits-overflow_add-v-else-big-goal {𝓁}
+impl-BitReader-a-take_bits-overflow_add-v-else-big known =
+    let inv = known.loop-i.invariant in
+    let E = known.take_part-got.ensures in
+    let s = step-little known.loop-i.v known.take_part-got.result.0 known.loop-i.i known.take_part-got.result.1 inv.6 E.small
+      (omega (E.count.1, known.loop-i-test.is, inv.1)) in
+    omega (s.0, s.1, s.2)
+
 pub impl-BitReader-a-take_bits-loop-i-preserved {𝓁} : impl-BitReader-a-take_bits-loop-i-preserved-goal {𝓁}
 impl-BitReader-a-take_bits-loop-i-preserved known =
     let inv = known.loop-i.invariant in
     let L = known.args.self.old.1 in
     let A0 = known.args.self.old.0 in
+    let k = known.args.k in
     let i = known.loop-i.i in
     let v = known.loop-i.v in
-    let b = known.take_bit-b.result in
-    let E = known.take_bit-b.ensures in
-    let new = known.borrow-take_bit.new in
-    let at : drop i L ≡ b ∷ new.1 = sym inv.4 ∙ E.bit in
-    let rest : drop (suc i) L ≡ new.1 = drop-cons i b L new.1 at in
-    let tk : take (suc i) L ≡ take i L ++ [ b ] = take-snoc i b L new.1 at in
-    let si : known.i.result ≡ suc i = omega (known.i.is) in
-    let big0 : new.0 ≡ known.fields_of-self.big = ap (λ p. p.0) known.fields_of-self.is in
+    let E = known.take_part-got.ensures in
+    let part = known.take_part-got.result.0 in
+    let n = known.take_part-got.result.1 in
+    let old = known.loop-i.self in
+    let new = known.borrow-take_part.new in
+    let F = known.fields_of-self in
+    let i2 = known.i.result in
+    let ni : i + n ≤ k = omega (E.count.1, known.loop-i-test.is) in
     let same : new.0 ≡ A0 = E.same ∙ inv.3 in
-    let lenL : i < length L = omega (inv.0, inv.2, known.loop-i-test.is) in
-    let tl : length (take i L) ≡ i = take-length i L (omega (lenL)) in
-    let back : known.args.self.old.1 ≡ L = refl in
+    let big0 : new.0 ≡ F.big = ap (λ p. p.0) F.is in
+    let rest : new.1 ≡ drop i2 L = E.rest ∙ ap (drop n) inv.4 ∙ drop-drop n i L ∙ ap (λ m. drop m L) (sym known.i.is) in
+    let X = take i L in
+    let Y = take n (drop i L) in
+    let tk : take i2 L ≡ X ++ Y = ap (λ m. take m L) known.i.is ∙ take-add i n L in
+    let ln : length Y ≡ n = length-take_of_le n (drop i L) (omega (length-drop i L, inv.2, ni)) in
+    let li : length X ≡ i = length-take_of_le i L (omega (inv.0, inv.2)) in
+    let pv : part ≡ value A0 Y =
+      E.value ∙ ap (λ B. value B (take n old.1)) inv.3 ∙ ap (λ l. value A0 (take n l)) inv.4 in
+    let vv : v ≡ value A0 X = inv.5 in
+    let sum : value A0 (take i2 L) ≡ cond A0 (v * 2 ^ n + part) (v + 2 ^ i * part) =
+      ap (value A0) tk ∙ value-app A0 X Y
+      ∙ ap (λ m. cond A0 (value A0 X * 2 ^ m + value A0 Y) (value A0 X + 2 ^ length X * value A0 Y)) ln
+      ∙ ap (λ m. cond A0 (value A0 X * 2 ^ n + value A0 Y) (value A0 X + 2 ^ m * value A0 Y)) li
+      ∙ ap (λ a. cond A0 (a * 2 ^ n + value A0 Y) (a + 2 ^ i * value A0 Y)) (sym vv)
+      ∙ ap (λ c. cond A0 (v * 2 ^ n + c) (v + 2 ^ i * c)) (sym pv) in
+    let k64 : i + n ≤ 64 = omega (ni, inv.1) in
+    let pi : 2 ^ i2 ≡ 2 ^ (i + n) = ap (λ m. 2 ^ m) known.i.is in
+    let pi2 : 2 ^ i2 ≡ 2 ^ (n + i) = ap (λ m. 2 ^ m) (known.i.is ∙ omega) in
     elim known.if-big.branch [
       | inl way ↦
           let isbig : A0 ≡ true = sym same ∙ big0 ∙ way.if-big.is in
-          let snoc : value A0 (take i L ++ [ b ]) ≡ value A0 (take i L) * 2 + b =
-            subst (λ B. value B (take i L ++ [ b ]) ≡ value B (take i L) * 2 + b) (sym isbig) (from_msb-snoc (take i L) b) in
-          let val : known.if-big.v ≡ value A0 (take known.i.result L) =
-            way.v-is ∙ way.v.is ∙ ap (λ x. x * 2 + b) inv.5 ∙ sym snoc ∙ ap (value A0) (sym tk)
-              ∙ ap (λ n. value A0 (take n L)) (sym si) in
-          ( omega (known.i.is, known.loop-i-test.is), inv.1, inv.2, same, sym rest ∙ ap (λ n. drop n L) (sym si) ∙ refl
-          , val
-          , omega (way.v-is, way.v.is, inv.6, pow-suc 2 i, E.small, known.i.is, ap (λ n. 2 ^ n) si) )
+          let s = step-big v part i n inv.6 E.small k64 in
+          let v2 : known.if-big.v ≡ v * 2 ^ n + part = way.v-is ∙ way.v.is ∙ ap (λ y. y + part) s.0 in
+          let val : known.if-big.v ≡ value A0 (take i2 L) =
+            v2 ∙ sym (sum ∙ ap (λ c. cond c (v * 2 ^ n + part) (v + 2 ^ i * part)) isbig) in
+          ( omega (known.i.is, ni), inv.1, inv.2, same, rest, val, omega (v2, s.1, pi) )
       | inr way ↦
           let isle : A0 ≡ false = sym same ∙ big0 ∙ way.if-big.is in
-          let snoc : value A0 (take i L ++ [ b ]) ≡ value A0 (take i L) + b * 2 ^ length (take i L) =
-            subst (λ B. value B (take i L ++ [ b ]) ≡ value B (take i L) + b * 2 ^ length (take i L)) (sym isle)
-              (from_lsb-snoc (take i L) b E.small) in
-          let pw : 2 ^ i < 2 ^ 64 = two-pow-lt-two-pow i 64 (omega (inv.0, inv.1, known.loop-i-test.is)) in
-          let step : value A0 (take known.i.result L) ≡ value A0 (take i L) + b * 2 ^ i =
-            ap (λ n. value A0 (take n L)) si ∙ ap (value A0) tk ∙ snoc ∙ ap (λ m. value A0 (take i L) + b * 2 ^ m) tl in
-          elim way.if-b-eq1.branch [
-            | inl w2 ↦
-                let one : b ≡ 1 = w2.if-b-eq1.is in
-                let vv : known.if-big.v ≡ v + 2 ^ i = way.v-is ∙ w2.v-is ∙ w2.v.is ∙ omega (pw) in
-                ( omega (known.i.is, known.loop-i-test.is), inv.1, inv.2, same
-                , sym rest ∙ ap (λ n. drop n L) (sym si)
-                , vv ∙ omega (inv.5, step, ap (λ y. y * 2 ^ i) one)
-                , omega (vv, inv.6, pow-suc 2 i, ap (λ n. 2 ^ n) si) )
-            | inr w2 ↦
-                let zero-b : b ≡ 0 = omega (E.small, w2.if-b-eq1.is) in
-                let vv : known.if-big.v ≡ v = way.v-is ∙ w2.v-is in
-                ( omega (known.i.is, known.loop-i-test.is), inv.1, inv.2, same
-                , sym rest ∙ ap (λ n. drop n L) (sym si)
-                , vv ∙ omega (inv.5, step, ap (λ y. y * 2 ^ i) zero-b)
-                , omega (vv, inv.6, pow-suc 2 i, ap (λ n. 2 ^ n) si, two-pow-lt-two-pow i (suc i) (omega)) )
-          ]
+          let s = step-little v part i n inv.6 E.small k64 in
+          let v2 : known.if-big.v ≡ v + 2 ^ i * part = way.v-is ∙ way.v.is ∙ ap (λ y. v + y) (s.0 ∙ mul_comm part (2 ^ i)) in
+          let val : known.if-big.v ≡ value A0 (take i2 L) =
+            v2 ∙ sym (sum ∙ ap (λ c. cond c (v * 2 ^ n + part) (v + 2 ^ i * part)) isle) in
+          ( omega (known.i.is, ni), inv.1, inv.2, same, rest, val, omega (v2, s.1, pi2, mul_comm part (2 ^ i)) )
     ]
 
 -- ---- Writing k bits
 
+join-of : (big : Bool) (c n q p : ℕ) → q < 2 ^ c → p < 2 ^ n
+    → bits_of big (c + n) (cond big (q * 2 ^ n + p) (q + p * 2 ^ c)) ≡ bits_of big c q ++ bits_of big n p
+join-of true c n q p hq hp = msb-join c n q p hp
+join-of false c n q p hq hp = lsb-join c n q p hq
+
+pub impl-BitWriter-put_part-returns {𝓁} : impl-BitWriter-put_part-returns-goal {𝓁}
+impl-BitWriter-put_part-returns known =
+    let F = known.fields_of-self in
+    let inv = known.invariant_of-self.within in
+    let big = F.big in
+    let q = F.queue in
+    let c = F.count in
+    let n = known.args.n in
+    let part = known.args.part in
+    let r = known.requires in
+    let old : known.args.self.old ≡ (big, stream big F.bytes ++ bits_of big c q) = F.is in
+    let lo : length known.args.self.old.1 ≡ 8 * length F.bytes + c =
+      ap (λ m. length m.1) old ∙ length-append (stream big F.bytes) (bits_of big c q)
+      ∙ ap (λ a. a + length (bits_of big c q)) (length-stream big F.bytes) ∙ ap (λ b. 8 * length F.bytes + b) (length-bits_of big c q) in
+    let cn : c + n ≤ 8 = omega (r.2, lo, inv.0) in
+    let W = cond big (q * 2 ^ n + part) (q + part * 2 ^ c) in
+    let we : known.if-big.w ≡ W =
+      elim known.if-big.branch [
+        | inl way ↦
+            let m : q * 2 ^ n % 2 ^ 64 ≡ q * 2 ^ n =
+              mod-eq_of_lt (mul-two-pow-lt-two-pow c n 64 q inv.1 (omega (cn))) in
+            way.w-is ∙ way.w.is ∙ ap (λ y. y * 2 ^ n % 2 ^ 64 + part) known.q.is ∙ ap (λ y. y + part) m
+            ∙ sym (ap (λ b. cond b (q * 2 ^ n + part) (q + part * 2 ^ c)) way.if-big.is)
+        | inr way ↦
+            let m : part * 2 ^ c % 2 ^ 64 ≡ part * 2 ^ c =
+              mod-eq_of_lt (mul-two-pow-lt-two-pow n c 64 part r.1 (omega (cn))) in
+            way.w-is ∙ way.w.is ∙ ap (λ y. y + part * 2 ^ known.c.result % 2 ^ 64) known.q.is
+            ∙ ap (λ e. q + part * 2 ^ e % 2 ^ 64) known.c.is ∙ ap (λ y. q + y) m
+            ∙ sym (ap (λ b. cond b (q * 2 ^ n + part) (q + part * 2 ^ c)) way.if-big.is)
+      ] in
+    let jb : bits_of big (c + n) known.if-big.w ≡ bits_of big c q ++ bits_of big n part =
+      ap (bits_of big (c + n)) we ∙ join-of big c n q part inv.1 r.1 in
+    let target : (big, stream big F.bytes ++ bits_of big (c + n) known.if-big.w)
+        ≡ (known.args.self.old.0, known.args.self.old.1 ++ bits_of known.args.self.old.0 n part) =
+      ap (λ t. (big, stream big F.bytes ++ t)) jb ∙ ap (λ t. (big, t)) (sym (append_assoc (stream big F.bytes) (bits_of big c q) (bits_of big n part)))
+      ∙ sym (ap (λ m. (m.0, m.1 ++ bits_of m.0 n part)) old) in
+    let X : known.args.self.new ≡ (big, stream big F.bytes ++ bits_of big (c + n) known.if-big.w) =
+      known.end-self ∙ elim known.if-c-eq8.branch [
+        | inl way ↦
+            let c8 : c + n ≡ 8 = omega (way.if-c-eq8.is, known.c.is) in
+            rw (way.self-bytes-is, way.self-queue-is, way.self-count-is, way.push.ensures.value)
+              (ap (λ t. (big, t))
+                (simp (stream-append, stream-one, bits_of-zero, append-nil) (ap (λ m. stream big F.bytes ++ bits_of big m known.if-big.w) (sym c8))))
+        | inr way ↦
+            let cc8 : known.c.result + n ≡ c + n = omega (known.c.is) in
+            rw (way.self-bytes-is, way.self-queue-is, way.self-count-is)
+              (ap (λ m. (big, stream big F.bytes ++ bits_of big m known.if-big.w)) cc8)
+      ] in
+    X ∙ target
+
+rem-step : (big : Bool) (k i n v : ℕ) → i + n ≤ k
+    → bits_of big n (cond big (v / 2 ^ (k - i - n) % 2 ^ n) (v / 2 ^ i % 2 ^ n))
+      ++ cond big (msb (k - (i + n)) v) (lsb (k - (i + n)) (v / 2 ^ (i + n)))
+      ≡ cond big (msb (k - i) v) (lsb (k - i) (v / 2 ^ i))
+rem-step true k i n v h =
+    let e1 : k - (i + n) ≡ k - i - n = omega in
+    let e2 : k - i ≡ n + (k - i - n) = omega (h) in
+    ap (λ l. l ++ msb (k - (i + n)) v) (msb-mod n n (v / 2 ^ (k - i - n)) (omega))
+    ∙ ap (λ m. msb n (v / 2 ^ (k - i - n)) ++ msb m v) e1 ∙ sym (msb-split n (k - i - n) v) ∙ ap (λ m. msb m v) (sym e2)
+rem-step false k i n v h =
+    let e1 : k - (i + n) ≡ k - i - n = omega in
+    let e2 : k - i ≡ n + (k - i - n) = omega (h) in
+    let w = v / 2 ^ i in
+    let d : v / 2 ^ (i + n) ≡ w / 2 ^ n = ap (λ p. v / p) (pow-add 2 i n) ∙ sym (div-div-eq-div-mul v (2 ^ i) (2 ^ n)) in
+    ap (λ l. l ++ lsb (k - (i + n)) (v / 2 ^ (i + n))) (lsb-mod n n w (omega))
+    ∙ ap (λ m. lsb n w ++ lsb m (v / 2 ^ (i + n))) e1 ∙ ap (λ y. lsb n w ++ lsb (k - i - n) y) d
+    ∙ sym (lsb-split n (k - i - n) w) ∙ ap (λ m. lsb m w) (sym e2)
+
 pub impl-BitWriter-put_bits-loop-i-preserved {𝓁} : impl-BitWriter-put_bits-loop-i-preserved-goal {𝓁}
 impl-BitWriter-put_bits-loop-i-preserved known =
     let inv = known.loop-i.invariant in
-    let e = known.put_bit.ensures.value in
     let old = known.loop-i.self in
-    let new = known.borrow-put_bit.new in
-    let v = known.args.value in
-    let j = known.i.result in
-    let ij : known.loop-i.i ≡ suc j = omega (known.i.is, known.loop-i-test.is) in
-    let bit : bit_and (v / 2 ^ (known.loop-i.i - 1)) 1 ≡ v / 2 ^ j % 2 =
-      low-bit _ ∙ ap (λ n. v / 2 ^ n % 2) (omega (known.i.is)) in
-    let w : new.1 ≡ old.1 ++ [ v / 2 ^ j % 2 ] = ap (λ p. p.1) e ∙ ap (λ y. old.1 ++ [ y ]) bit in
-    ( omega (inv.0, known.i.is), inv.1, ap (λ p. p.0) e ∙ inv.2, ap (λ p. p.0) e ∙ inv.3
-    , push-then old.1 new.1 (msb j v) (v / 2 ^ j % 2) w ∙ ap (λ n. old.1 ++ msb n v) (sym ij) ∙ inv.4 )
-
-pub impl-BitWriter-put_bits-loop-i-else-big-preserved {𝓁} : impl-BitWriter-put_bits-loop-i-else-big-preserved-goal {𝓁}
-impl-BitWriter-put_bits-loop-i-else-big-preserved known =
-    let inv = known.loop-i-else-big.invariant in
-    let e = known.put_bit-else-big.ensures.value in
-    let old = known.loop-i-else-big.self in
-    let new = known.borrow-put_bit-else-big.new in
-    let v = known.args.value in
+    let new = known.borrow-put_part.new in
+    let F = known.fields_of-self in
+    let winv = known.invariant_of-self.within in
     let k = known.args.k in
-    let i = known.loop-i-else-big.i in
-    let n = known.i.result in
-    let bit : bit_and (v / 2 ^ i) 1 ≡ v / 2 ^ i % 2 = low-bit _ in
-    let w : new.1 ≡ old.1 ++ [ v / 2 ^ i % 2 ] = ap (λ p. p.1) e ∙ ap (λ y. old.1 ++ [ y ]) bit in
-    ( omega (known.i.is, known.loop-i-else-big-test.is), inv.1, ap (λ p. p.0) e ∙ inv.2, ap (λ p. p.0) e ∙ inv.3
-    , push-then old.1 new.1 (lsb (k - n) (v / 2 ^ n)) (v / 2 ^ i % 2) w
-      ∙ ap (λ t. old.1 ++ t) (lsb-step k i n v known.loop-i-else-big-test.is known.i.is) ∙ inv.4 )
+    let i = known.loop-i.i in
+    let v = known.args.value in
+    let n = known.if-k-room.n in
+    let e = known.put_part.ensures.value in
+    let part = known.if-big.part in
+    let nk : i + n ≤ k =
+      elim known.if-k-room.branch [
+        | inl way ↦ omega (way.n-is, way.n.is, known.loop-i-test.is)
+        | inr way ↦ omega (way.n-is, way.if-k-room.is, known.loop-i-test.is)
+      ] in
+    let n8 : n ≤ 8 =
+      elim known.if-k-room.branch [
+        | inl way ↦ omega (way.n-is, way.n.is, way.if-k-room.is, known.room.is)
+        | inr way ↦ omega (way.n-is, known.room.is)
+      ] in
+    let pw : 2 ^ n < 2 ^ 64 = two-pow-lt-two-pow n 64 (omega (n8)) in
+    let mk : known.mask.result ≡ 2 ^ n - 1 = omega (known.mask.is, pw) in
+    let big0 : old.0 ≡ F.big = ap (λ p. p.0) F.is in
+    let A1 = v / 2 ^ (k - i - n) % 2 ^ n in
+    let A2 = v / 2 ^ i % 2 ^ n in
+    let pc : part ≡ cond F.big A1 A2 =
+      elim known.if-big.branch [
+        | inl way ↦
+            way.part-is ∙ way.part.is ∙ ap (λ m. bit_and (v / 2 ^ (k - i - n)) m) mk
+            ∙ bit_and-two-pow-sub-one n (v / 2 ^ (k - i - n)) ∙ sym (ap (λ c. cond c A1 A2) way.if-big.is)
+        | inr way ↦
+            way.part-is ∙ way.part.is ∙ ap (λ m. bit_and (v / 2 ^ i) m) mk
+            ∙ bit_and-two-pow-sub-one n (v / 2 ^ i) ∙ sym (ap (λ c. cond c A1 A2) way.if-big.is)
+      ] in
+    let i2 = known.i.result in
+    let R2 = cond F.big (msb (k - (i + n)) v) (lsb (k - (i + n)) (v / 2 ^ (i + n))) in
+    let R = cond F.big (msb (k - i) v) (lsb (k - i) (v / 2 ^ i)) in
+    let n0 : new.0 ≡ old.0 = ap (λ p. p.0) e in
+    let rem2 : cond new.0 (msb (k - i2) v) (lsb (k - i2) (v / 2 ^ i2)) ≡ R2 =
+      ap (λ B. cond B (msb (k - i2) v) (lsb (k - i2) (v / 2 ^ i2))) (n0 ∙ big0)
+      ∙ ap (λ m. cond F.big (msb (k - m) v) (lsb (k - m) (v / 2 ^ m))) known.i.is in
+    let bits : bits_of old.0 n part ++ R2 ≡ R =
+      ap (λ B. bits_of B n part ++ R2) big0 ∙ ap (λ p. bits_of F.big n p ++ R2) pc ∙ rem-step F.big k i n v nk in
+    let iv : old.1 ++ R ≡ known.args.self.old.1 ++ bits_of old.0 k v =
+      ap (λ B. old.1 ++ cond B (msb (k - i) v) (lsb (k - i) (v / 2 ^ i))) (sym big0) ∙ inv.3 in
+    let l1 : new.1 ++ cond new.0 (msb (k - i2) v) (lsb (k - i2) (v / 2 ^ i2)) ≡ known.args.self.old.1 ++ bits_of new.0 k v =
+      ap (λ l. new.1 ++ l) rem2 ∙ ap (λ l. l ++ R2) (ap (λ p. p.1) e) ∙ append_assoc old.1 (bits_of old.0 n part) R2
+      ∙ ap (λ l. old.1 ++ l) bits ∙ iv ∙ ap (λ B. known.args.self.old.1 ++ bits_of B k v) (sym n0) in
+    ( omega (nk, known.i.is), inv.1, n0 ∙ inv.2, l1 )
 
 -- ---- Unary codes
 
@@ -217,6 +403,61 @@ impl-BitWriter-put_bit-returns known =
 
 -- ---- Whole bytes
 
+put-across-of : (big : Bool) (c q x : ℕ) → c ≤ 8 → q < 2 ^ c → x < 256
+    → bits_of big c q ++ bits_of big 8 x
+      ≡ bits_of big 8 (cond big (q * 2 ^ (8 - c) + x / 2 ^ c) (q + x % 2 ^ (8 - c) * 2 ^ c))
+        ++ bits_of big c (cond big (x % 2 ^ c) (x / 2 ^ (8 - c)))
+put-across-of true c q x h hq hx = put-across-big c q x h hx
+put-across-of false c q x h hq hx = put-across-little c q x h hq
+
+pub impl-BitWriter-put_across-returns {𝓁} : impl-BitWriter-put_across-returns-goal {𝓁}
+impl-BitWriter-put_across-returns known =
+    let F = known.fields_of-self in
+    let inv = known.invariant_of-self.within in
+    let big = F.big in
+    let q = F.queue in
+    let c = F.count in
+    let x = known.args.x in
+    let hx : x < 256 = known.ranges.x in
+    let old : known.args.self.old ≡ (big, stream big F.bytes ++ bits_of big c q) = F.is in
+    let O = cond big (q * 2 ^ (8 - c) + x / 2 ^ c) (q + x % 2 ^ (8 - c) * 2 ^ c) in
+    let Q = cond big (x % 2 ^ c) (x / 2 ^ (8 - c)) in
+    let e8 : 8 ≡ (8 - c) + c = omega (inv.0) in
+    let X : known.args.self.new ≡ (big, stream big (F.bytes ++ [ O ]) ++ bits_of big c Q) =
+      known.end-self ∙ elim known.if-big.branch [
+        | inl way ↦
+            let m : q * 2 ^ (8 - c) % 2 ^ 8 ≡ q * 2 ^ (8 - c) =
+              mod-eq_of_lt (mul-two-pow-lt-two-pow c (8 - c) 8 q inv.1 (omega (inv.0))) in
+            let pw : 2 ^ c < 2 ^ 8 = two-pow-lt-two-pow c 8 inv.0 in
+            let pc : 2 ^ known.c.result ≡ 2 ^ c = ap (λ e. 2 ^ e) known.c.is in
+            let mk : 1 * 2 ^ known.c.result % 2 ^ 8 - 1 ≡ 2 ^ c - 1 = omega (pc, pw) in
+            let o : q * 2 ^ (8 - known.c.result) % 2 ^ 8 + x / 2 ^ known.c.result ≡ O =
+              ap (λ e. q * 2 ^ (8 - e) % 2 ^ 8 + x / 2 ^ e) known.c.is ∙ ap (λ y. y + x / 2 ^ c) m
+              ∙ sym (ap (λ b. cond b (q * 2 ^ (8 - c) + x / 2 ^ c) (q + x % 2 ^ (8 - c) * 2 ^ c)) way.if-big.is) in
+            let qq : bit_and x (1 * 2 ^ known.c.result % 2 ^ 8 - 1) ≡ Q =
+              ap (bit_and x) mk ∙ bit_and-two-pow-sub-one c x ∙ sym (ap (λ b. cond b (x % 2 ^ c) (x / 2 ^ (8 - c))) way.if-big.is) in
+            rw (way.self-bytes-is, way.self-queue-is, way.push.ensures.value)
+              (ap (λ y. (big, stream big (F.bytes ++ [ y ]) ++ bits_of big c (bit_and x (1 * 2 ^ known.c.result % 2 ^ 8 - 1)))) o
+               ∙ ap (λ y. (big, stream big (F.bytes ++ [ O ]) ++ bits_of big c y)) qq)
+        | inr way ↦
+            let m : x * 2 ^ c % 2 ^ 8 ≡ x % 2 ^ (8 - c) * 2 ^ c = ap (λ e. x * 2 ^ c % 2 ^ e) e8 ∙ mod-mul-pow x c (8 - c) in
+            let o : q + x * 2 ^ known.c.result % 2 ^ 8 ≡ O =
+              ap (λ e. q + x * 2 ^ e % 2 ^ 8) known.c.is ∙ ap (λ y. q + y) m
+              ∙ sym (ap (λ b. cond b (q * 2 ^ (8 - c) + x / 2 ^ c) (q + x % 2 ^ (8 - c) * 2 ^ c)) way.if-big.is) in
+            let qq : x / 2 ^ (8 - known.c.result) ≡ Q =
+              ap (λ e. x / 2 ^ (8 - e)) known.c.is ∙ sym (ap (λ b. cond b (x % 2 ^ c) (x / 2 ^ (8 - c))) way.if-big.is) in
+            rw (way.self-bytes-is, way.self-queue-is, way.push-else-big.ensures.value)
+              (ap (λ y. (big, stream big (F.bytes ++ [ y ]) ++ bits_of big c (x / 2 ^ (8 - known.c.result)))) o
+               ∙ ap (λ y. (big, stream big (F.bytes ++ [ O ]) ++ bits_of big c y)) qq)
+      ] in
+    let pa = put-across-of big c q x (omega (inv.0)) inv.1 hx in
+    let lst : stream big (F.bytes ++ [ O ]) ++ bits_of big c Q ≡ (stream big F.bytes ++ bits_of big c q) ++ bits_of big 8 x =
+      ap (λ l. l ++ bits_of big c Q) (stream-append big F.bytes [ O ] ∙ ap (λ l. stream big F.bytes ++ l) (stream-one big O))
+      ∙ append_assoc (stream big F.bytes) (bits_of big 8 O) (bits_of big c Q)
+      ∙ ap (λ l. stream big F.bytes ++ l) (sym pa)
+      ∙ sym (append_assoc (stream big F.bytes) (bits_of big c q) (bits_of big 8 x)) in
+    X ∙ ap (λ l. (big, l)) lst ∙ sym (ap (λ m. (m.0, m.1 ++ bits_of m.0 8 x)) old)
+
 pub impl-BitWriter-write_bytes-loop-x-preserved {𝓁} : impl-BitWriter-write_bytes-loop-x-preserved-goal {𝓁}
 impl-BitWriter-write_bytes-loop-x-preserved known =
     let inv = known.loop-x.invariant in
@@ -235,7 +476,7 @@ impl-BitWriter-write_bytes-loop-x-preserved known =
              ∙ ap (λ B. old.1 ++ (bits_of B 8 x ++ stream A0 rest)) inv.0 ∙ was ) in
     elim known.if-byte_aligned.branch [
       | inl way ↦ fin (way.self-is ∙ way.put_byte.ensures.value)
-      | inr way ↦ fin (way.self-is ∙ way.put_bits.ensures.value)
+      | inr way ↦ fin (way.self-is ∙ way.put_across.ensures.value)
     ]
 
 -- ---- Skipping
@@ -474,29 +715,101 @@ impl-BitReader-a-unary-loop-self-preserved known =
 
 -- ---- Whole bytes, read
 
+across-of : (big : Bool) (u b0 b1 : ℕ) (R : List ℕ) → u ≤ 8 → b0 < 256 → b1 < 256
+    → value big (take 8 (drop u (bits_of big 8 b0 ++ (bits_of big 8 b1 ++ stream big R))))
+      ≡ cond big (b0 % 2 ^ (8 - u) * 2 ^ u + b1 / 2 ^ (8 - u)) (b0 / 2 ^ u + b1 % 2 ^ u * 2 ^ (8 - u))
+across-of true u b0 b1 R h h0 h1 = across-big u b0 b1 (stream true R) h h1
+across-of false u b0 b1 R h h0 h1 = across-little u b0 b1 (stream false R) h h0
+
+pub impl-BitReader-a-across-returns {𝓁} : impl-BitReader-a-across-returns-goal {𝓁}
+impl-BitReader-a-across-returns known =
+    let F = known.fields_of-self in
+    let inv = known.invariant_of-self.within in
+    let B = F.bytes.now in
+    let big = F.big in
+    let u = F.used in
+    let i = known.args.i in
+    let b0 = known.element-self-bytes.value in
+    let b1 = known.element-self-bytes-2.value in
+    let S = stream big B in
+    let L = drop u S in
+    let nowv : known.args.self.now ≡ (big, L) = F.is in
+    let ll : length L ≡ 8 * length B - u = length-drop u S ∙ ap (λ m. m - u) (length-stream big B) in
+    let lr : length known.args.self.now.1 ≡ length L = ap (λ m. length m.1) nowv in
+    let u1 : 1 ≤ u = omega (known.requires.1, lr, ll) in
+    let h0 : b0 < 256 = known.ranges-b0.b0 in
+    let h1 : b1 < 256 = known.ranges-b1.b1 in
+    let ix : i + 1 ≡ suc i = omega in
+    let d1 : drop (suc i) B ≡ b1 ∷ drop (suc (suc i)) B =
+      drop-at (suc i) B b1 (ap (get_elem? B) (sym ix) ∙ known.element-self-bytes-2.is) in
+    let d0 : drop i B ≡ b0 ∷ (b1 ∷ drop (suc (suc i)) B) = drop-at i B b0 known.element-self-bytes.is ∙ ap (λ l. b0 ∷ l) d1 in
+    let dd : drop (8 * i) L ≡ drop u (stream big (b0 ∷ (b1 ∷ drop (suc (suc i)) B))) =
+      let cm : u + 8 * i ≡ 8 * i + u = omega in
+      drop-drop (8 * i) u S ∙ ap (λ m. drop m S) cm ∙ sym (drop-drop u (8 * i) S)
+      ∙ ap (drop u) (drop-stream big i B) ∙ ap (λ l. drop u (stream big l)) d0 in
+    let ui : known.u.result ≡ u = known.u.is in
+    let code : known.if-big.value ≡ cond big (b0 % 2 ^ (8 - u) * 2 ^ u + b1 / 2 ^ (8 - u)) (b0 / 2 ^ u + b1 % 2 ^ u * 2 ^ (8 - u)) =
+      elim known.if-big.branch [
+        | inl way ↦
+            let e8 : 8 ≡ (8 - u) + u = omega (inv.0) in
+            let m : b0 * 2 ^ u % 2 ^ 8 ≡ b0 % 2 ^ (8 - u) * 2 ^ u =
+              ap (λ e. b0 * 2 ^ u % 2 ^ e) e8 ∙ mod-mul-pow b0 u (8 - u) in
+            way.value-is ∙ ap (λ e. b0 * 2 ^ e % 2 ^ 8 + b1 / 2 ^ (8 - e)) ui ∙ ap (λ y. y + b1 / 2 ^ (8 - u)) m
+            ∙ sym (ap (λ c. cond c (b0 % 2 ^ (8 - u) * 2 ^ u + b1 / 2 ^ (8 - u)) (b0 / 2 ^ u + b1 % 2 ^ u * 2 ^ (8 - u))) way.if-big.is)
+        | inr way ↦
+            let e8 : 8 ≡ u + (8 - u) = omega (inv.0) in
+            let m : b1 * 2 ^ (8 - u) % 2 ^ 8 ≡ b1 % 2 ^ u * 2 ^ (8 - u) =
+              ap (λ e. b1 * 2 ^ (8 - u) % 2 ^ e) e8 ∙ mod-mul-pow b1 (8 - u) u in
+            way.value-is ∙ ap (λ e. b0 / 2 ^ e + b1 * 2 ^ (8 - e) % 2 ^ 8) ui ∙ ap (λ y. b0 / 2 ^ u + y) m
+            ∙ sym (ap (λ c. cond c (b0 % 2 ^ (8 - u) * 2 ^ u + b1 / 2 ^ (8 - u)) (b0 / 2 ^ u + b1 % 2 ^ u * 2 ^ (8 - u))) way.if-big.is)
+      ] in
+    code ∙ sym (across-of big u b0 b1 (drop (suc (suc i)) B) (omega (inv.0)) h0 h1)
+    ∙ ap (λ l. value big (take 8 l)) (sym dd) ∙ sym (ap (λ m. value m.0 (take 8 (drop (8 * i) m.1))) nowv)
+
 pub impl-BitReader-a-read_bytes-loop-i-preserved {𝓁} : impl-BitReader-a-read_bytes-loop-i-preserved-goal {𝓁}
 impl-BitReader-a-read_bytes-loop-i-preserved known =
     let inv = known.loop-i.invariant in
-    let E = known.take_bits.ensures in
-    let L = known.args.self.old.1 in
-    let A0 = known.args.self.old.0 in
-    let i = known.loop-i.i in
     let buf = known.loop-i.buf in
-    let x = known.take_bits.result in
-    let ni : known.i.result ≡ suc i = omega (known.i.is) in
-    let lb : i < length buf = omega (inv.5, inv.1, known.len-n.ensures.value, known.loop-i-test.is) in
-    let xv : x ≡ value A0 (take 8 (drop (8 * i) L)) =
-      E.value ∙ ap (λ b. value b (take 8 known.loop-i.self.1)) inv.3 ∙ ap (λ t. value A0 (take 8 t)) inv.4 in
-    let e8 : 8 * i + 8 ≡ 8 * known.i.result = omega (known.i.is) in
-    let s1 : suc i ≡ i + 1 = omega in
-    ( omega (known.i.is, known.loop-i-test.is), inv.1, inv.2, E.same ∙ inv.3
-    , E.rest ∙ ap (drop 8) inv.4 ∙ drop-drop 8 (8 * i) L ∙ ap (λ k. drop k L) e8
-    , length-set buf i x ∙ inv.5
-    , ap (λ n. take n (set buf i x)) ni ∙ take-set-snoc i x buf lb ∙ ap (λ t. t ++ [ x ]) inv.6
-        ∙ ap (λ y. pack A0 i L ++ [ y ]) xv ∙ sym (pack-snoc A0 i L) ∙ ap (λ n. pack A0 n L) (sym ni)
-    , ap (λ n. drop n (set buf i x)) ni ∙ drop-set_of_lt (suc i) buf i x (omega)
-        ∙ ap (λ n. drop n buf) s1 ∙ sym (drop-drop 1 i buf) ∙ ap (drop 1) inv.7 ∙ drop-drop 1 i known.args.buf.old
-        ∙ ap (λ n. drop n known.args.buf.old) (sym s1 ∙ sym ni) )
+    let i = known.loop-i.i in
+    let x = known.across-buf.result in
+    let A0 = known.args.self.old.0 in
+    let L = known.args.self.old.1 in
+    let xe : x ≡ value A0 (take 8 (drop (8 * i) L)) = known.across-buf.ensures.value in
+    let ii : known.i.result ≡ suc i = omega (known.i.is) in
+    let lb : i < length buf = omega (inv.5, known.loop-i-test.is) in
+    let tk : take known.i.result (set buf i x) ≡ pack A0 known.i.result L =
+      ap (λ m. take m (set buf i x)) ii ∙ take-set-snoc i x buf lb ∙ ap (λ l. l ++ [ x ]) inv.6
+      ∙ ap (λ y. pack A0 i L ++ [ y ]) xe ∙ sym (pack-snoc A0 i L) ∙ ap (λ m. pack A0 m L) (sym ii) in
+    let dr : drop known.i.result (set buf i x) ≡ drop known.i.result known.args.buf.old =
+      let e1 : suc i ≡ i + 1 = omega in
+      let e3 : i + 1 ≡ known.i.result = omega (known.i.is) in
+      ap (λ m. drop m (set buf i x)) ii ∙ drop-set_of_lt (suc i) buf i x (omega)
+      ∙ ap (λ m. drop m buf) e1 ∙ sym (drop-drop 1 i buf) ∙ ap (drop 1) inv.7 ∙ drop-drop 1 i known.args.buf.old
+      ∙ ap (λ m. drop m known.args.buf.old) e3 in
+    ( omega (known.i.is, known.loop-i-test.is), inv.1, inv.2, inv.3, inv.4, length-set buf i x ∙ inv.5, tk, dr )
+
+pub impl-BitReader-a-read_bytes-returns-clause-rest {𝓁} : impl-BitReader-a-read_bytes-returns-clause-rest-goal {𝓁}
+impl-BitReader-a-read_bytes-returns-clause-rest known =
+    let inv = known.loop-i.invariant in
+    let F = known.fields_of-self in
+    let B = F.bytes.now in
+    let big = F.big in
+    let u = F.used in
+    let S = stream big B in
+    let L = drop u S in
+    let nn = length known.args.buf.old in
+    let nl : known.len-n.result ≡ nn = inv.1 in
+    let oldv : known.args.self.old ≡ (big, L) = F.is in
+    let p : known.index-bytes-2.result.now ≡ drop known.len-n.result B = known.index-bytes-2.ensures.value in
+    let lo : length known.args.self.old.1 ≡ length L = ap (λ m. length m.1) oldv in
+    let le : leb (8 * nn) (length L) ≡ true = grind (inv.2, nl, lo) in
+    let ab : after_bytes nn L ≡ drop (8 * nn) L = ap (λ c. cond c (drop (8 * nn) L) (short L)) le in
+    let d : drop u (stream big (drop nn B)) ≡ drop (8 * nn) L =
+      let cm : 8 * nn + u ≡ u + 8 * nn = omega in
+      ap (drop u) (sym (drop-stream big nn B)) ∙ drop-drop u (8 * nn) S ∙ ap (λ m. drop m S) cm ∙ sym (drop-drop (8 * nn) u S) in
+    let tgt : (big, drop (8 * nn) L) ≡ (known.args.self.old.0, after_bytes nn known.args.self.old.1) =
+      ap (λ t. (big, t)) (sym ab) ∙ sym (ap (λ m. (m.0, after_bytes nn m.1)) oldv) in
+    known.end-self ∙ ap (λ l. (big, drop u (stream big l))) (p ∙ ap (λ m. drop m B) nl) ∙ ap (λ t. (big, t)) d ∙ tgt
 
 pub impl-BitReader-a-read_bytes-returns-clause-bytes {𝓁} : impl-BitReader-a-read_bytes-returns-clause-bytes-goal {𝓁}
 impl-BitReader-a-read_bytes-returns-clause-bytes known =

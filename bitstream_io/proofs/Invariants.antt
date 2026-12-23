@@ -7,12 +7,12 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
-    Bool, List, [], drop, false, length, take, true, ℕ, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌≢◌
+    Bool, List, [], cond, drop, false, length, take, true, ℕ, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌≢◌
 from Rattle.bitstream_io.crate.given use
     impl-BitReader-a-read_bytes-given, impl-BitReader-a-take_bits-given, impl-BitReader-a-unary-given,
     impl-BitWriter-byte_align-given, impl-BitWriter-put_bits-given, impl-BitWriter-unary-given,
     impl-BitWriter-write_bytes-given
-from Rattle.bitstream_io.specs use lsb, msb, pack, padding, stream, value
+from Rattle.bitstream_io.specs use bits_of, lsb, msb, pack, padding, stream, value
 from native.List use get_or, replicate
 
 abbrev pub impl-BitReader-a-take_bits {𝓁} : impl-BitReader-a-take_bits-given {𝓁, _}
@@ -35,7 +35,7 @@ impl-BitReader-a-unary = record {
 abbrev pub impl-BitReader-a-read_bytes {𝓁} : impl-BitReader-a-read_bytes-given {𝓁, _}
 impl-BitReader-a-read_bytes = record {
   loop-i = λ now. (now.i ≤ now.n) × (now.n ≡ length now.args.buf.old) × (8 * now.n ≤ length now.args.self.old.1)
-    × (now.self.old.0 ≡ now.args.self.old.0) × (now.self.old.1 ≡ drop (8 * now.i) now.args.self.old.1)
+    × (length now.args.self.old.1 % 8 ≢ 0) × (now.self.old ≡ now.args.self.old)
     × (length now.buf.old ≡ now.n) × (take now.i now.buf.old ≡ pack now.args.self.old.0 now.i now.args.self.old.1)
     × (drop now.i now.buf.old ≡ drop now.i now.args.buf.old);
   loop-i-measure = λ now. now.n - now.i;
@@ -43,13 +43,10 @@ impl-BitReader-a-read_bytes = record {
 
 abbrev pub impl-BitWriter-put_bits {𝓁} : impl-BitWriter-put_bits-given {𝓁, _}
 impl-BitWriter-put_bits = record {
-  loop-i = λ now. (now.i ≤ now.k) × (now.k ≤ 64) × (now.self.old.0 ≡ now.args.self.old.0) × (now.self.old.0 ≡ true)
-    × (now.self.old.1 ++ msb now.i now.value ≡ now.args.self.old.1 ++ msb now.k now.value);
-  loop-i-measure = λ now. now.i;
-  loop-i-else-big = λ now. (now.i ≤ now.k) × (now.k ≤ 64) × (now.self.old.0 ≡ now.args.self.old.0)
-    × (now.self.old.0 ≡ false)
-    × (now.self.old.1 ++ lsb (now.k - now.i) (now.value / 2 ^ now.i) ≡ now.args.self.old.1 ++ lsb now.k now.value);
-  loop-i-else-big-measure = λ now. now.k - now.i;
+  loop-i = λ now. (now.i ≤ now.k) × (now.k ≤ 64) × (now.self.old.0 ≡ now.args.self.old.0)
+    × (now.self.old.1 ++ cond now.self.old.0 (msb (now.k - now.i) now.value) (lsb (now.k - now.i) (now.value / 2 ^ now.i))
+       ≡ now.args.self.old.1 ++ bits_of now.self.old.0 now.k now.value);
+  loop-i-measure = λ now. now.k - now.i;
 }
 
 abbrev pub impl-BitWriter-unary {𝓁} : impl-BitWriter-unary-given {𝓁, _}
