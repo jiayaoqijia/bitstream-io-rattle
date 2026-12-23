@@ -1,0 +1,556 @@
+-- Copyright 2026 The bitstream-io-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The answers to the goals that the default tactic leaves.
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_powers
+from native.List use elements, length-drop, lengths
+from std.List use append-nil
+from Rattle.bitstream_io.specs.RoundTrip use
+    bits_of-zero, length-bits_of, length-lsb, length-msb, length-stream, low-bit, stream-append, stream-one
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, leb, length, ltb, take, true, ℕ, ⊤,
+    inl, inr, ◌⊎◌, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.bitstream_io.specs use after_bytes, cut, after_unary, first, unary, after_skip, short, bits_of, from_lsb, from_msb, lsb, msb, pack, padding, stream, value, unary_bits
+from Rattle.bitstream_io.specs.RoundTrip use
+    pack-stream-take, pack-snoc, take-set-snoc, drop-cons, drop-get, drop-stream, first-none, first-some, from_lsb-snoc, length-stream, from_msb-snoc, lsb-step, pad-step, push-then, replicate-snoc, take-length, take-snoc
+from native.Bits use two-pow-lt-two-pow
+from native.List use drop-drop, get_or, length-drop, replicate, take-length as take-all, take_of_length-le, length-set, drop-set_of_lt, set, drop-replicate
+from native.Nat use pow-suc
+from std.List use append_assoc
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from Rattle.bitstream_io.crate.needs use
+    impl-BitReader-a-take_bits-loop-i-preserved-goal, impl-BitWriter-put_bits-loop-i-preserved-goal,
+    impl-BitWriter-put_bits-loop-i-else-big-preserved-goal, impl-BitWriter-unary-loop-i-preserved-goal,
+    impl-BitWriter-unary-returns-goal, impl-BitWriter-byte_align-loop-self-preserved-goal,
+    impl-BitWriter-put_bit-returns-goal, impl-BitWriter-write_bytes-loop-x-preserved-goal,
+    impl-BitReader-a-advance-returns-goal, impl-BitReader-a-read_bytes-returns-then-used-eq0-clause-bytes-goal,
+    impl-BitReader-a-read_bytes-returns-then-used-eq0-clause-rest-goal, impl-BitReader-a-cut-returns-goal, impl-BitReader-a-last_byte-returns-goal,
+    impl-BitReader-a-unary-returns-then-len-eq0-goal,
+    impl-BitReader-a-unary-returns-then-len-eq0-clause-rest-goal, impl-BitReader-a-unary-returns-then-take_bit-stop-goal,
+    impl-BitReader-a-unary-returns-then-take_bit-stop-clause-rest-goal,
+    impl-BitReader-a-unary-returns-then-count-eq4294967294-goal,
+    impl-BitReader-a-unary-returns-then-count-eq4294967294-clause-rest-goal, impl-BitReader-a-unary-loop-self-preserved-goal,
+    impl-BitReader-a-read_bytes-loop-i-preserved-goal, impl-BitReader-a-read_bytes-returns-clause-bytes-goal
+from Rattle.bitstream_io.specs.RoundTrip use low-bit, small-shift, snoc-bits
+from Prim.Native.Nat use bit_and
+
+
+pub ruleset default_tactic =
+    (auto, append-nil, bits_of-zero, with_elements, with_powers, elements, lengths, length-drop, length-bits_of, length-lsb, length-msb,
+     length-stream, low-bit, stream-append, stream-one)
+
+
+-- ---- Reading k bits
+
+pub impl-BitReader-a-take_bits-loop-i-preserved {𝓁} : impl-BitReader-a-take_bits-loop-i-preserved-goal {𝓁}
+impl-BitReader-a-take_bits-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let L = known.args.self.old.1 in
+    let A0 = known.args.self.old.0 in
+    let i = known.loop-i.i in
+    let v = known.loop-i.v in
+    let b = known.take_bit-b.result in
+    let E = known.take_bit-b.ensures in
+    let new = known.borrow-take_bit.new in
+    let at : drop i L ≡ b ∷ new.1 = sym inv.4 ∙ E.bit in
+    let rest : drop (suc i) L ≡ new.1 = drop-cons i b L new.1 at in
+    let tk : take (suc i) L ≡ take i L ++ [ b ] = take-snoc i b L new.1 at in
+    let si : known.i.result ≡ suc i = omega (known.i.is) in
+    let big0 : new.0 ≡ known.fields_of-self.big = ap (λ p. p.0) known.fields_of-self.is in
+    let same : new.0 ≡ A0 = E.same ∙ inv.3 in
+    let lenL : i < length L = omega (inv.0, inv.2, known.loop-i-test.is) in
+    let tl : length (take i L) ≡ i = take-length i L (omega (lenL)) in
+    let back : known.args.self.old.1 ≡ L = refl in
+    elim known.if-big.branch [
+      | inl way ↦
+          let isbig : A0 ≡ true = sym same ∙ big0 ∙ way.if-big.is in
+          let snoc : value A0 (take i L ++ [ b ]) ≡ value A0 (take i L) * 2 + b =
+            subst (λ B. value B (take i L ++ [ b ]) ≡ value B (take i L) * 2 + b) (sym isbig) (from_msb-snoc (take i L) b) in
+          let val : known.if-big.v ≡ value A0 (take known.i.result L) =
+            way.v-is ∙ way.v.is ∙ ap (λ x. x * 2 + b) inv.5 ∙ sym snoc ∙ ap (value A0) (sym tk)
+              ∙ ap (λ n. value A0 (take n L)) (sym si) in
+          ( omega (known.i.is, known.loop-i-test.is), inv.1, inv.2, same, sym rest ∙ ap (λ n. drop n L) (sym si) ∙ refl
+          , val
+          , omega (way.v-is, way.v.is, inv.6, pow-suc 2 i, E.small, known.i.is, ap (λ n. 2 ^ n) si) )
+      | inr way ↦
+          let isle : A0 ≡ false = sym same ∙ big0 ∙ way.if-big.is in
+          let snoc : value A0 (take i L ++ [ b ]) ≡ value A0 (take i L) + b * 2 ^ length (take i L) =
+            subst (λ B. value B (take i L ++ [ b ]) ≡ value B (take i L) + b * 2 ^ length (take i L)) (sym isle)
+              (from_lsb-snoc (take i L) b E.small) in
+          let pw : 2 ^ i < 2 ^ 64 = two-pow-lt-two-pow i 64 (omega (inv.0, inv.1, known.loop-i-test.is)) in
+          let step : value A0 (take known.i.result L) ≡ value A0 (take i L) + b * 2 ^ i =
+            ap (λ n. value A0 (take n L)) si ∙ ap (value A0) tk ∙ snoc ∙ ap (λ m. value A0 (take i L) + b * 2 ^ m) tl in
+          elim way.if-b-eq1.branch [
+            | inl w2 ↦
+                let one : b ≡ 1 = w2.if-b-eq1.is in
+                let vv : known.if-big.v ≡ v + 2 ^ i = way.v-is ∙ w2.v-is ∙ w2.v.is ∙ omega (pw) in
+                ( omega (known.i.is, known.loop-i-test.is), inv.1, inv.2, same
+                , sym rest ∙ ap (λ n. drop n L) (sym si)
+                , vv ∙ omega (inv.5, step, ap (λ y. y * 2 ^ i) one)
+                , omega (vv, inv.6, pow-suc 2 i, ap (λ n. 2 ^ n) si) )
+            | inr w2 ↦
+                let zero-b : b ≡ 0 = omega (E.small, w2.if-b-eq1.is) in
+                let vv : known.if-big.v ≡ v = way.v-is ∙ w2.v-is in
+                ( omega (known.i.is, known.loop-i-test.is), inv.1, inv.2, same
+                , sym rest ∙ ap (λ n. drop n L) (sym si)
+                , vv ∙ omega (inv.5, step, ap (λ y. y * 2 ^ i) zero-b)
+                , omega (vv, inv.6, pow-suc 2 i, ap (λ n. 2 ^ n) si, two-pow-lt-two-pow i (suc i) (omega)) )
+          ]
+    ]
+
+-- ---- Writing k bits
+
+pub impl-BitWriter-put_bits-loop-i-preserved {𝓁} : impl-BitWriter-put_bits-loop-i-preserved-goal {𝓁}
+impl-BitWriter-put_bits-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let e = known.put_bit.ensures.value in
+    let old = known.loop-i.self in
+    let new = known.borrow-put_bit.new in
+    let v = known.args.value in
+    let j = known.i.result in
+    let ij : known.loop-i.i ≡ suc j = omega (known.i.is, known.loop-i-test.is) in
+    let bit : bit_and (v / 2 ^ (known.loop-i.i - 1)) 1 ≡ v / 2 ^ j % 2 =
+      low-bit _ ∙ ap (λ n. v / 2 ^ n % 2) (omega (known.i.is)) in
+    let w : new.1 ≡ old.1 ++ [ v / 2 ^ j % 2 ] = ap (λ p. p.1) e ∙ ap (λ y. old.1 ++ [ y ]) bit in
+    ( omega (inv.0, known.i.is), inv.1, ap (λ p. p.0) e ∙ inv.2, ap (λ p. p.0) e ∙ inv.3
+    , push-then old.1 new.1 (msb j v) (v / 2 ^ j % 2) w ∙ ap (λ n. old.1 ++ msb n v) (sym ij) ∙ inv.4 )
+
+pub impl-BitWriter-put_bits-loop-i-else-big-preserved {𝓁} : impl-BitWriter-put_bits-loop-i-else-big-preserved-goal {𝓁}
+impl-BitWriter-put_bits-loop-i-else-big-preserved known =
+    let inv = known.loop-i-else-big.invariant in
+    let e = known.put_bit-else-big.ensures.value in
+    let old = known.loop-i-else-big.self in
+    let new = known.borrow-put_bit-else-big.new in
+    let v = known.args.value in
+    let k = known.args.k in
+    let i = known.loop-i-else-big.i in
+    let n = known.i.result in
+    let bit : bit_and (v / 2 ^ i) 1 ≡ v / 2 ^ i % 2 = low-bit _ in
+    let w : new.1 ≡ old.1 ++ [ v / 2 ^ i % 2 ] = ap (λ p. p.1) e ∙ ap (λ y. old.1 ++ [ y ]) bit in
+    ( omega (known.i.is, known.loop-i-else-big-test.is), inv.1, ap (λ p. p.0) e ∙ inv.2, ap (λ p. p.0) e ∙ inv.3
+    , push-then old.1 new.1 (lsb (k - n) (v / 2 ^ n)) (v / 2 ^ i % 2) w
+      ∙ ap (λ t. old.1 ++ t) (lsb-step k i n v known.loop-i-else-big-test.is known.i.is) ∙ inv.4 )
+
+-- ---- Unary codes
+
+pub impl-BitWriter-unary-loop-i-preserved {𝓁} : impl-BitWriter-unary-loop-i-preserved-goal {𝓁}
+impl-BitWriter-unary-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let e = known.put_bit.ensures.value in
+    let x = 1 - known.args.stop in
+    let A = known.args.self.old.1 in
+    let i = known.loop-i.i in
+    let w : known.borrow-put_bit.new.1 ≡ A ++ replicate known.i.result x =
+      ap (λ p. p.1) e ∙ ap (λ t. t ++ [ x ]) inv.3 ∙ append_assoc A (replicate i x) [ x ]
+        ∙ ap (λ t. A ++ t) (replicate-snoc i x) ∙ ap (λ n. A ++ replicate n x) (omega (known.i.is)) in
+    ( omega (known.i.is, known.loop-i-test.is), inv.1, ap (λ p. p.0) e ∙ inv.2, w )
+
+pub impl-BitWriter-unary-returns {𝓁} : impl-BitWriter-unary-returns-goal {𝓁}
+impl-BitWriter-unary-returns known =
+    let inv = known.loop-i.invariant in
+    let e = known.put_bit-2.ensures.value in
+    let old = known.loop-i.self in
+    let s = known.args.stop in
+    let x = 1 - s in
+    let A = known.args.self.old.1 in
+    let iv : known.loop-i.i ≡ known.args.value = omega (inv.0, known.loop-i-test.is) in
+    let q : old.1 ++ [ s ] ≡ A ++ unary_bits s known.args.value =
+      ap (λ t. t ++ [ s ]) (inv.3 ∙ ap (λ n. A ++ replicate n x) iv) ∙ append_assoc A (replicate known.args.value x) [ s ] in
+    e ∙ ap (λ t. (old.0, t)) q ∙ ap (λ z. (z, A ++ unary_bits s known.args.value)) inv.2
+
+-- ---- Padding
+
+pub impl-BitWriter-byte_align-loop-self-preserved {𝓁} : impl-BitWriter-byte_align-loop-self-preserved-goal {𝓁}
+impl-BitWriter-byte_align-loop-self-preserved known =
+    let inv = known.loop-self.invariant in
+    let e = known.put_bit.ensures.value in
+    let old = known.loop-self.self in
+    let new = known.borrow-put_bit.new in
+    let w : new.1 ≡ old.1 ++ [ 0 ] = ap (λ p. p.1) e in
+    let begun : length old.1 % 8 ≡ 0 → ⊥ =
+      λ h. absurd (grind (h, known.loop-self-test.is, known.byte_aligned.ensures)) in
+    ( ap (λ p. p.0) e ∙ inv.0
+    , push-then old.1 new.1 (padding new.1) 0 w ∙ ap (λ t. old.1 ++ t) (ap (λ t. 0 ∷ padding t) w ∙ pad-step old.1 begun) ∙ inv.1 )
+
+-- ---- One bit
+
+pub impl-BitWriter-put_bit-returns {𝓁} : impl-BitWriter-put_bit-returns-goal {𝓁}
+impl-BitWriter-put_bit-returns known =
+    let F = known.fields_of-self in
+    let inv = known.invariant_of-self.within in
+    let b = known.args.b in
+    let q' = known.if-big.self-queue in
+    let brq : b < 2 = known.requires in
+    let qe : q' ≡ cond F.big (F.queue * 2 + b) (F.queue + b * 2 ^ F.count) =
+      elim known.if-big.branch [
+        | inl way ↦ way.self-queue-is ∙ sym (ap (λ B. cond B (F.queue * 2 + b) (F.queue + b * 2 ^ F.count)) way.if-big.is)
+        | inr way ↦
+            way.self-queue-is ∙ ap (λ y. F.queue + y) (small-shift b F.count brq inv.0)
+              ∙ sym (ap (λ B. cond B (F.queue * 2 + b) (F.queue + b * 2 ^ F.count)) way.if-big.is)
+      ] in
+    let sb : bits_of F.big (suc F.count) q' ≡ bits_of F.big F.count F.queue ++ [ b ] =
+      snoc-bits F.big F.count F.queue b q' inv.1 brq qe in
+    let old : known.args.self.old ≡ (F.big, stream F.big F.bytes ++ bits_of F.big F.count F.queue) = F.is in
+    let target : (F.big, (stream F.big F.bytes ++ bits_of F.big F.count F.queue) ++ [ b ])
+        ≡ (known.args.self.old.0, known.args.self.old.1 ++ [ b ]) = sym (ap (λ m. (m.0, m.1 ++ [ b ])) old) in
+    let X : known.args.self.new ≡ (F.big, (stream F.big F.bytes ++ bits_of F.big F.count F.queue) ++ [ b ]) =
+      known.end-self ∙ elim known.if-count-eq8.branch [
+        | inl way ↦
+            let c8 : 8 ≡ suc F.count = omega (way.if-count-eq8.is) in
+            let sb8 : bits_of F.big 8 q' ≡ bits_of F.big F.count F.queue ++ [ b ] =
+              ap (λ n. bits_of F.big n q') c8 ∙ sb in
+            rw (way.self-bytes-is, way.self-queue-is, way.self-count-is, way.push.ensures.value)
+              (ap (λ t. (F.big, t))
+                (simp (stream-append, stream-one, bits_of-zero, append-nil, append_assoc, sb8) refl))
+        | inr way ↦
+            let sbs : bits_of F.big (F.count + 1) q' ≡ bits_of F.big F.count F.queue ++ [ b ] =
+              let c1 : F.count + 1 ≡ suc F.count = omega in ap (λ n. bits_of F.big n q') c1 ∙ sb in
+            rw (way.self-bytes-is, way.self-queue-is, way.self-count-is)
+              (ap (λ t. (F.big, t)) (ap (λ t. stream F.big F.bytes ++ t) sbs
+                ∙ sym (append_assoc (stream F.big F.bytes) (bits_of F.big F.count F.queue) [ b ])))
+      ] in
+    X ∙ target
+
+-- ---- Whole bytes
+
+pub impl-BitWriter-write_bytes-loop-x-preserved {𝓁} : impl-BitWriter-write_bytes-loop-x-preserved-goal {𝓁}
+impl-BitWriter-write_bytes-loop-x-preserved known =
+    let inv = known.loop-x.invariant in
+    let old = known.loop-x.self in
+    let A0 = known.args.self.old.0 in
+    let x = known.in-Some.field-0.now in
+    let rest = known.borrow-next.new in
+    let it : known.loop-x.x-iterator ≡ x ∷ rest = rw known.in-Some.is at known.next.ensures.value.lower in
+    let was : old.1 ++ stream A0 (x ∷ rest) ≡ known.args.self.old.1 ++ stream A0 known.args.buf.now =
+      ap (λ t. old.1 ++ stream A0 t) (sym it) ∙ inv.1 in
+    let fin : known.if-byte_aligned.self ≡ (old.0, old.1 ++ bits_of old.0 8 x)
+        → (known.if-byte_aligned.self.0 ≡ A0)
+          × (known.if-byte_aligned.self.1 ++ stream A0 rest ≡ known.args.self.old.1 ++ stream A0 known.args.buf.now) =
+      λ e. ( ap (λ p. p.0) e ∙ inv.0
+           , ap (λ p. p.1 ++ stream A0 rest) e ∙ append_assoc old.1 (bits_of old.0 8 x) (stream A0 rest)
+             ∙ ap (λ B. old.1 ++ (bits_of B 8 x ++ stream A0 rest)) inv.0 ∙ was ) in
+    elim known.if-byte_aligned.branch [
+      | inl way ↦ fin (way.self-is ∙ way.put_byte.ensures.value)
+      | inr way ↦ fin (way.self-is ∙ way.put_bits.ensures.value)
+    ]
+
+-- ---- Skipping
+
+-- ---- A read that fails
+
+-- The byte of 0 bits that a failed read leaves in little endian.
+zero-byte : (big : Bool) → big ≡ false → stream big (0 ∷ []) ≡ replicate {A = ℕ} 8 0
+unfolding replicate
+zero-byte big e = ap (λ b. stream b (0 ∷ [])) e
+
+none-left : (q : ℕ) → q ≡ 0 → replicate {A = ℕ} q 0 ≡ []
+unfolding replicate
+none-left q e = ap (λ n. replicate n 0) e
+
+pub impl-BitReader-a-cut-returns {𝓁} : impl-BitReader-a-cut-returns-goal {𝓁}
+impl-BitReader-a-cut-returns known =
+    let F = known.fields_of-self in
+    let inv = known.invariant_of-self.within in
+    let B = F.bytes.now in
+    let big = F.big in
+    let u = F.used in
+    let k = known.args.k in
+    let S = stream big B in
+    let L = drop u S in
+    let q = length L % 8 in
+    let ll : length L ≡ 8 * length B - u = length-drop u S ∙ ap (λ m. m - u) (length-stream big B) in
+    let oldv : known.args.self.old ≡ (big, L) = F.is in
+    let back : (big, cut big k L) ≡ (known.args.self.old.0, cut known.args.self.old.0 k known.args.self.old.1) =
+      sym (ap (λ m. (m.0, cut m.0 k m.1)) oldv) in
+    let R = cond big [] (replicate q 0) in
+    let X : known.args.self.new ≡ (big, cut big k L) =
+      elim known.if-k-ne0.branch [
+        | inl way ↦
+            let e : eqb ((k + 8 - q) % 8) 0 ≡ false = grind (way.if-k-ne0.is, ll, inv.0, inv.1) in
+            way.fail.ensures.value ∙ ap (λ m. (m.0, short m.1)) oldv
+              ∙ ap (λ t. (big, t)) (sym (ap (λ c. cond c R (short L)) e))
+        | inr way ↦
+            let e : eqb ((k + 8 - q) % 8) 0 ≡ true = grind (way.if-k-ne0.is, ll, inv.0, inv.1) in
+            let c1 : cut big k L ≡ R = ap (λ c. cond c R (short L)) e in
+            way.end-self ∙ elim way.after-if-big.branch [
+              | inl w2 ↦
+                  let idx : w2.index-bytes.result.now ≡ [] = w2.index-bytes.ensures.value in
+                  let z : R ≡ [] =
+                    elim w2.after-if-big-else-k-ne0.branch [
+                      | inl w3 ↦ ap (λ b. cond b [] (replicate q 0)) w3.if-big.is
+                      | inr w3 ↦
+                          let q0 : q ≡ 0 = omega (ll, w3.if-used-eq0.is) in
+                          ap (λ b. cond b [] (replicate q 0)) w3.if-big.is ∙ none-left q q0
+                    ] in
+                  rw (w2.self-bytes-is, w2.self-used-is)
+                    (ap (λ l. (big, stream big l)) idx ∙ ap (λ t. (big, t)) (sym (c1 ∙ z)))
+              | inr w2 ↦
+                  let bf : big ≡ false = w2.if-big.is in
+                  let q8 : q ≡ 8 - u = omega (ll, w2.if-used-eq0.is, inv.0, inv.1) in
+                  let lhs : drop u (stream big (0 ∷ [])) ≡ replicate (8 - u) 0 =
+                    ap (drop u) (zero-byte big bf) ∙ drop-replicate u 8 0 in
+                  let rhs : R ≡ replicate (8 - u) 0 =
+                    ap (λ b. cond b [] (replicate q 0)) bf ∙ ap (λ n. replicate n 0) q8 in
+                  rw (w2.self-bytes-is, w2.self-used-is) (ap (λ t. (big, t)) (lhs ∙ sym rhs ∙ sym c1))
+            ]
+      ] in
+    X ∙ back
+
+-- ---- Moving on
+
+pub impl-BitReader-a-advance-returns {𝓁} : impl-BitReader-a-advance-returns-goal {𝓁}
+impl-BitReader-a-advance-returns known =
+    let F = known.fields_of-self in
+    let B = F.bytes.now in
+    let big = F.big in
+    let u = F.used in
+    let k = known.args.k in
+    let to = known.to.result in
+    let p : known.index-bytes.result.now ≡ drop (to / 8) B = known.index-bytes.ensures.value in
+    let S = stream big B in
+    let n8 : 8 * (to / 8) + to % 8 ≡ u + k = omega (known.to.is) in
+    let d : drop (to % 8) (stream big (drop (to / 8) B)) ≡ drop k (drop u S) =
+      ap (drop (to % 8)) (sym (drop-stream big (to / 8) B))
+      ∙ drop-drop (to % 8) (8 * (to / 8)) S
+      ∙ ap (λ n. drop n S) n8
+      ∙ sym (drop-drop k u S) in
+    let oldv : known.args.self.old ≡ (big, drop u S) = F.is in
+    known.end-self ∙ ap (λ l. (big, drop (to % 8) (stream big l))) p ∙ ap (λ t. (big, t)) d
+      ∙ sym (ap (λ m. (m.0, drop k m.1)) oldv)
+
+pub impl-BitReader-a-last_byte-returns {𝓁} : impl-BitReader-a-last_byte-returns-goal {𝓁}
+impl-BitReader-a-last_byte-returns known =
+    let F = known.fields_of-self in
+    let inv = known.invariant_of-self.within in
+    let B = F.bytes.now in
+    let big = F.big in
+    let u = F.used in
+    let S = stream big B in
+    let l = drop u S in
+    let n = known.len-n.result in
+    let nb : n ≡ length B = known.len-n.ensures.value in
+    let ll : length l ≡ 8 * length B - u = length-drop u S ∙ ap (λ m. m - u) (length-stream big B) in
+    let oldv : known.args.self.old ≡ (big, l) = F.is in
+    let X : known.args.self.new ≡ (big, drop (length l - 8) l) =
+      known.end-self ∙ elim known.if-n-ge2.branch [
+        | inl way ↦
+            let idx : way.index-bytes.result.now ≡ drop (n - 1) B = way.index-bytes.ensures.value in
+            let e : 8 * (n - 1) ≡ u + (length l - 8) = omega (ll, nb, way.if-n-ge2.is, inv.1) in
+            let t : stream big way.index-bytes.result.now ≡ drop (length l - 8) l =
+              ap (stream big) idx ∙ sym (drop-stream big (n - 1) B) ∙ ap (λ m. drop m S) e
+                ∙ sym (drop-drop (length l - 8) u S) in
+            rw (way.self-bytes-is, way.self-used-is) (ap (λ r. (big, r)) t)
+        | inr way ↦
+            let z : length l - 8 ≡ 0 = omega (ll, nb, way.if-n-ge2.is) in
+            rw (way.self-bytes-is, way.self-used-is) (ap (λ r. (big, r)) (sym (ap (λ m. drop m l) z)))
+      ] in
+    X ∙ sym (ap (λ m. (m.0, drop (length m.1 - 8) m.1)) oldv)
+
+-- ---- Unary codes, read
+
+-- With no bytes left, the run has met the end: every bit read was not the stop bit.
+eof-run : (s c : ℕ) (L : List ℕ) → c ≡ length L → c < 4294967295
+    → ((j : ℕ) → j < c → get_or L j 0 ≡ s → ⊥) → first s (take 4294967295 L) ≡ None
+eof-run s c L e lt h =
+    let t : take 4294967295 L ≡ take c L = take_of_length-le L {i = 4294967295} (omega (e, lt)) ∙ sym (take-all L) ∙ ap (λ n. take n L) (sym e) in
+    ap (first s) t ∙ first-none s c L h
+
+-- No bytes are left where the loop stands.
+ended-at : (big : Bool) (u c : ℕ) (B L : List ℕ) → length B ≡ 0 → drop u (stream big B) ≡ drop c L → c ≤ length L
+    → c ≡ length L
+ended-at big u c B L z e le =
+    let l1 : length (drop u (stream big B)) ≡ length (drop c L) = ap length e in
+    omega (l1, length-drop u (stream big B), length-stream big B, length-drop c L, z, le)
+
+pub impl-BitReader-a-unary-returns-then-len-eq0 {𝓁} : impl-BitReader-a-unary-returns-then-len-eq0-goal {𝓁}
+impl-BitReader-a-unary-returns-then-len-eq0 known =
+    let inv = known.loop-self.invariant in
+    let F = known.fields_of-self in
+    let L = known.args.self.old.1 in
+    let z : length F.bytes.now ≡ 0 = sym known.len.ensures.value ∙ known.if-len-eq0.is in
+    let e : drop F.used (stream F.big F.bytes.now) ≡ drop known.loop-self.count L = sym (ap (λ m. m.1) F.is) ∙ inv.2 in
+    let c = ended-at F.big F.used known.loop-self.count F.bytes.now L z e inv.3 in
+    let fn = eof-run known.args.stop known.loop-self.count L c inv.4 inv.5 in
+    let lt : ltb (length L) 4294967295 ≡ true = grind (c, inv.4) in
+    sym (rw (fn, lt) refl)
+
+pub impl-BitReader-a-unary-returns-then-len-eq0-clause-rest {𝓁} : impl-BitReader-a-unary-returns-then-len-eq0-clause-rest-goal {𝓁}
+impl-BitReader-a-unary-returns-then-len-eq0-clause-rest known =
+    let inv = known.loop-self.invariant in
+    let F = known.fields_of-self in
+    let L = known.args.self.old.1 in
+    let z : length F.bytes.now ≡ 0 = sym known.len.ensures.value ∙ known.if-len-eq0.is in
+    let e : drop F.used (stream F.big F.bytes.now) ≡ drop known.loop-self.count L = sym (ap (λ m. m.1) F.is) ∙ inv.2 in
+    let c = ended-at F.big F.used known.loop-self.count F.bytes.now L z e inv.3 in
+    let fn = eof-run known.args.stop known.loop-self.count L c inv.4 inv.5 in
+    let lt : ltb (length L) 4294967295 ≡ true = grind (c, inv.4) in
+    let au : after_unary known.args.stop L ≡ drop (length L - 8) L = rw (fn, lt) refl in
+    known.last_byte.ensures.value ∙ ap (λ t. (known.args.self.old.0, t)) (sym au)
+
+pub impl-BitReader-a-unary-returns-then-take_bit-stop {𝓁} : impl-BitReader-a-unary-returns-then-take_bit-stop-goal {𝓁}
+impl-BitReader-a-unary-returns-then-take_bit-stop known =
+    let inv = known.loop-self.invariant in
+    let E = known.take_bit.ensures in
+    let L = known.args.self.old.1 in
+    let d : drop known.loop-self.count L ≡ known.args.stop ∷ known.borrow-take_bit.new.1 =
+      sym inv.2 ∙ E.bit ∙ ap (λ b. b ∷ known.borrow-take_bit.new.1) known.if-take_bit-stop.is in
+    let fs = first-some known.args.stop known.loop-self.count 4294967295 L known.borrow-take_bit.new.1 inv.4 inv.5 d in
+    sym (rw fs refl)
+
+pub impl-BitReader-a-unary-returns-then-take_bit-stop-clause-rest {𝓁} : impl-BitReader-a-unary-returns-then-take_bit-stop-clause-rest-goal {𝓁}
+impl-BitReader-a-unary-returns-then-take_bit-stop-clause-rest known =
+    let inv = known.loop-self.invariant in
+    let E = known.take_bit.ensures in
+    let L = known.args.self.old.1 in
+    let new = known.borrow-take_bit.new in
+    let d : drop known.loop-self.count L ≡ known.args.stop ∷ new.1 =
+      sym inv.2 ∙ E.bit ∙ ap (λ b. b ∷ new.1) known.if-take_bit-stop.is in
+    let fs = first-some known.args.stop known.loop-self.count 4294967295 L new.1 inv.4 inv.5 d in
+    let au : after_unary known.args.stop L ≡ drop (suc known.loop-self.count) L = rw fs refl in
+    let r : drop (suc known.loop-self.count) L ≡ new.1 = drop-cons known.loop-self.count known.args.stop L new.1 d in
+    known.end-self ∙ ap (λ x. (x, new.1)) (E.same ∙ inv.1) ∙ ap (λ t. (known.args.self.old.0, t)) (sym r ∙ sym au)
+
+-- The run is too long: none of its first 2 ^ 32 - 1 bits is the stop bit.
+long-run : (s c b : ℕ) (L r : List ℕ) → c ≡ 4294967294 → drop c L ≡ b ∷ r → (b ≡ s → ⊥)
+    → ((j : ℕ) → j < c → get_or L j 0 ≡ s → ⊥)
+    → (first s (take 4294967295 L) ≡ None) × (ltb (length L) 4294967295 ≡ false)
+long-run s c b L r e d nb h =
+    let gb : get_or L c 0 ≡ b = drop-get c L r b d in
+    let h2 : (j : ℕ) → j < 4294967295 → get_or L j 0 ≡ s → ⊥ =
+      λ j lt g.
+        let cases : (j < c) ⊎ (j ≡ c) = omega (lt, e) in
+        elim cases [
+          | inl a ↦ h j a g
+          | inr q ↦ nb (sym gb ∙ ap (λ i. get_or L i 0) (sym q) ∙ g)
+        ] in
+    let l1 : length (drop c L) ≡ length (b ∷ r) = ap length d in
+    let l2 : 4294967295 ≤ length L = omega (l1, length-drop c L, e) in
+    (first-none s 4294967295 L h2, grind (l2))
+
+pub impl-BitReader-a-unary-returns-then-count-eq4294967294 {𝓁} : impl-BitReader-a-unary-returns-then-count-eq4294967294-goal {𝓁}
+impl-BitReader-a-unary-returns-then-count-eq4294967294 known =
+    let inv = known.loop-self.invariant in
+    let E = known.take_bit.ensures in
+    let lr = long-run known.args.stop known.loop-self.count known.take_bit.result known.args.self.old.1
+      known.borrow-take_bit.new.1 known.if-count-eq4294967294.is (sym inv.2 ∙ E.bit) known.if-take_bit-stop.is inv.5 in
+    sym (rw (lr.0, lr.1) refl)
+
+pub impl-BitReader-a-unary-returns-then-count-eq4294967294-clause-rest {𝓁} : impl-BitReader-a-unary-returns-then-count-eq4294967294-clause-rest-goal {𝓁}
+impl-BitReader-a-unary-returns-then-count-eq4294967294-clause-rest known =
+    let inv = known.loop-self.invariant in
+    let E = known.take_bit.ensures in
+    let L = known.args.self.old.1 in
+    let lr = long-run known.args.stop known.loop-self.count known.take_bit.result L
+      known.borrow-take_bit.new.1 known.if-count-eq4294967294.is (sym inv.2 ∙ E.bit) known.if-take_bit-stop.is inv.5 in
+    let au : after_unary known.args.stop L ≡ short L = rw (lr.0, lr.1) refl in
+    known.fail.ensures.value ∙ ap (λ t. (known.args.self.old.0, t)) (sym au)
+
+pub impl-BitReader-a-unary-loop-self-preserved {𝓁} : impl-BitReader-a-unary-loop-self-preserved-goal {𝓁}
+impl-BitReader-a-unary-loop-self-preserved known =
+    let inv = known.loop-self.invariant in
+    let E = known.take_bit.ensures in
+    let L = known.args.self.old.1 in
+    let c = known.loop-self.count in
+    let b = known.take_bit.result in
+    let new = known.borrow-take_bit.new in
+    let d : drop c L ≡ b ∷ new.1 = sym inv.2 ∙ E.bit in
+    let gb : get_or L c 0 ≡ b = drop-get c L new.1 b d in
+    let l1 : length (drop c L) ≡ length (b ∷ new.1) = ap length d in
+    let n1 : known.count.result ≡ suc c = omega (known.count.is) in
+    ( inv.0, E.same ∙ inv.1
+    , sym (drop-cons c b L new.1 d) ∙ ap (λ n. drop n L) (sym n1)
+    , omega (l1, length-drop c L, known.count.is)
+    , omega (inv.4, known.if-count-eq4294967294.is, known.count.is)
+    , λ j lt g.
+        let cases : (j < c) ⊎ (j ≡ c) = omega (lt, known.count.is) in
+        elim cases [
+          | inl a ↦ inv.5 j a g
+          | inr q ↦ known.if-take_bit-stop.is (sym gb ∙ ap (λ i. get_or L i 0) (sym q) ∙ g)
+        ] )
+
+-- ---- Whole bytes, read
+
+pub impl-BitReader-a-read_bytes-loop-i-preserved {𝓁} : impl-BitReader-a-read_bytes-loop-i-preserved-goal {𝓁}
+impl-BitReader-a-read_bytes-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let E = known.take_bits.ensures in
+    let L = known.args.self.old.1 in
+    let A0 = known.args.self.old.0 in
+    let i = known.loop-i.i in
+    let buf = known.loop-i.buf in
+    let x = known.take_bits.result in
+    let ni : known.i.result ≡ suc i = omega (known.i.is) in
+    let lb : i < length buf = omega (inv.5, inv.1, known.len-n.ensures.value, known.loop-i-test.is) in
+    let xv : x ≡ value A0 (take 8 (drop (8 * i) L)) =
+      E.value ∙ ap (λ b. value b (take 8 known.loop-i.self.1)) inv.3 ∙ ap (λ t. value A0 (take 8 t)) inv.4 in
+    let e8 : 8 * i + 8 ≡ 8 * known.i.result = omega (known.i.is) in
+    let s1 : suc i ≡ i + 1 = omega in
+    ( omega (known.i.is, known.loop-i-test.is), inv.1, inv.2, E.same ∙ inv.3
+    , E.rest ∙ ap (drop 8) inv.4 ∙ drop-drop 8 (8 * i) L ∙ ap (λ k. drop k L) e8
+    , length-set buf i x ∙ inv.5
+    , ap (λ n. take n (set buf i x)) ni ∙ take-set-snoc i x buf lb ∙ ap (λ t. t ++ [ x ]) inv.6
+        ∙ ap (λ y. pack A0 i L ++ [ y ]) xv ∙ sym (pack-snoc A0 i L) ∙ ap (λ n. pack A0 n L) (sym ni)
+    , ap (λ n. drop n (set buf i x)) ni ∙ drop-set_of_lt (suc i) buf i x (omega)
+        ∙ ap (λ n. drop n buf) s1 ∙ sym (drop-drop 1 i buf) ∙ ap (drop 1) inv.7 ∙ drop-drop 1 i known.args.buf.old
+        ∙ ap (λ n. drop n known.args.buf.old) (sym s1 ∙ sym ni) )
+
+pub impl-BitReader-a-read_bytes-returns-clause-bytes {𝓁} : impl-BitReader-a-read_bytes-returns-clause-bytes-goal {𝓁}
+impl-BitReader-a-read_bytes-returns-clause-bytes known =
+    let inv = known.loop-i.invariant in
+    let L = known.args.self.old.1 in
+    let A0 = known.args.self.old.0 in
+    let B = known.args.buf.old in
+    let buf = known.loop-i.buf in
+    let n = known.len-n.result in
+    let ii : known.loop-i.i ≡ length B = omega (inv.0, inv.1, known.loop-i-test.is) in
+    let all : take (length B) buf ≡ buf = take_of_length-le buf {i = length B} (omega (inv.5, inv.1)) in
+    let ok : leb (8 * length B) (length L) ≡ true = grind (inv.1, inv.2) in
+    known.end-buf ∙ sym all ∙ ap (λ m. take m buf) (sym ii) ∙ inv.6 ∙ ap (λ m. pack A0 m L) ii
+      ∙ sym (ap (λ c. cond c (pack A0 (length B) L) B) ok)
+
+-- Aligned: the bytes as they are.
+pub impl-BitReader-a-read_bytes-returns-then-used-eq0-clause-bytes {𝓁} : impl-BitReader-a-read_bytes-returns-then-used-eq0-clause-bytes-goal {𝓁}
+impl-BitReader-a-read_bytes-returns-then-used-eq0-clause-bytes known =
+    let F = known.fields_of-self in
+    let B = F.bytes.now in
+    let big = F.big in
+    let u = F.used in
+    let S = stream big B in
+    let n = length known.args.buf.old in
+    let u0 : u ≡ 0 = known.if-used-eq0-2.is in
+    let nn : known.len-n.result ≡ n = known.len-n.ensures.value in
+    let le : n ≤ length B = omega (known.if-n-len.is, nn, known.len.ensures.value) in
+    let oldv : known.args.self.old ≡ (big, drop u S) = F.is in
+    let L0 : drop u S ≡ S = ap (λ m. drop m S) u0 in
+    let ok : leb (8 * n) (length (drop u S)) ≡ true = grind (le, length-drop u S, length-stream big B, u0) in
+    let got : known.args.buf.new ≡ take n B =
+      known.end-buf ∙ known.copy_from_slice.ensures.value ∙ known.index.ensures.value ∙ ap (λ m. take m B) nn in
+    let pk : pack big n (drop u S) ≡ take n B =
+      ap (pack big n) L0 ∙ pack-stream-take big n B le known.ranges-fields_of-self.self-bytes-items in
+    got ∙ sym pk ∙ sym (ap (λ c. cond c (pack big n (drop u S)) known.args.buf.old) ok)
+      ∙ sym (ap (λ m. cond (leb (8 * n) (length m.1)) (pack m.0 n m.1) known.args.buf.old) oldv)
+
+pub impl-BitReader-a-read_bytes-returns-then-used-eq0-clause-rest {𝓁} : impl-BitReader-a-read_bytes-returns-then-used-eq0-clause-rest-goal {𝓁}
+impl-BitReader-a-read_bytes-returns-then-used-eq0-clause-rest known =
+    let F = known.fields_of-self in
+    let B = F.bytes.now in
+    let big = F.big in
+    let u = F.used in
+    let S = stream big B in
+    let n = length known.args.buf.old in
+    let u0 : u ≡ 0 = known.if-used-eq0-2.is in
+    let nn : known.len-n.result ≡ n = known.len-n.ensures.value in
+    let le : n ≤ length B = omega (known.if-n-len.is, nn, known.len.ensures.value) in
+    let oldv : known.args.self.old ≡ (big, drop u S) = F.is in
+    let L0 : drop u S ≡ S = ap (λ m. drop m S) u0 in
+    let ok : leb (8 * n) (length (drop u S)) ≡ true = grind (le, length-drop u S, length-stream big B, u0) in
+    let idx : known.index-bytes.result.now ≡ drop n B = known.index-bytes.ensures.value ∙ ap (λ m. drop m B) nn in
+    let r : drop u (stream big known.index-bytes.result.now) ≡ drop (8 * n) (drop u S) =
+      ap (λ m. drop m (stream big known.index-bytes.result.now)) u0 ∙ ap (stream big) idx
+        ∙ sym (drop-stream big n B) ∙ ap (drop (8 * n)) (sym L0) in
+    known.end-self ∙ ap (λ t. (big, t)) (r ∙ sym (ap (λ c. cond c (drop (8 * n) (drop u S)) (short (drop u S))) ok))
+      ∙ sym (ap (λ m. (m.0, after_bytes n m.1)) oldv)

@@ -1,0 +1,63 @@
+-- Copyright 2026 The bitstream-io-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the default tactic leaves of the example: the round trip, cited from the library.
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.bitstream_io.specs use big, bits_of, padding, read_var, stream, whole, wrote_var
+from Rattle.bitstream_io.specs.RoundTrip use read-wrote_var, whole-padded
+from Rattle.example.crate.needs use reads_back-returns-goal, reads_back-returns-in-Err-goal, reads_back-returns-in-Err-2-goal
+from RattleGenerated.Prelude use Bool, List, Ok, [], inl, inr, cond, eqb, false, leb, ltb, true, ℕ, ◌&&◌, ◌||◌, ◌++◌, ◌≡◌, ◌<◌, ◌≤◌, ◌^◌
+from std.Path use ap, refl, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto)
+
+-- The value fits its bits, so nothing refuses it.
+pub reads_back-returns-in-Err {𝓁} : reads_back-returns-in-Err-goal {𝓁}
+reads_back-returns-in-Err known =
+    let req = known.requires in
+    let fits : ltb 64 known.args.bits ≡ false = grind (req) in
+    let small : ltb known.args.value (2 ^ known.args.bits) ≡ true = grind (req) in
+    let p = sym known.in-Err.is ∙ known.write_var.ensures.value in
+    absurd (grind (p, fits, small))
+
+pub reads_back-returns-in-Err-2 {𝓁} : reads_back-returns-in-Err-2-goal {𝓁}
+reads_back-returns-in-Err-2 known = absurd (cc (sym known.in-Err-byte_align.is ∙ known.byte_align.ensures.value))
+
+pub reads_back-returns {𝓁} : reads_back-returns-goal {𝓁}
+reads_back-returns known =
+    let B = big known.if-big.endian in
+    let k = known.args.bits in
+    let v = known.args.value in
+    let req = known.requires in
+    let W0 = known.endian-w.result in
+    let W1 = known.borrow-write_var.new in
+    let W2 = known.borrow-byte_align.new in
+    let bytes = known.into_writer-bytes.result in
+    let e0 : W0 ≡ (B, stream B known.new.result) = known.endian-w.ensures.value in
+    let nil : stream B known.new.result ≡ [] = ap (stream B) known.new.ensures.value in
+    let c : (ltb 64 k || (ltb 0 k && leb (2 ^ k) v)) ≡ false = grind (req) in
+    let wv : wrote_var B k v [] ≡ bits_of B k v = ap (λ t. cond t [] ([] ++ bits_of B k v)) c in
+    let e1 = known.write_var.ensures.bits in
+    let w1 : W1.1 ≡ bits_of B k v =
+      ap (λ m. m.1) e1 ∙ ap (λ m. wrote_var m.0 k v m.1) e0 ∙ ap (λ l. wrote_var B k v l) nil ∙ wv in
+    let b1 : W1.0 ≡ B = ap (λ m. m.0) e1 ∙ ap (λ m. m.0) e0 in
+    let e2 = known.byte_align.ensures.bits in
+    let P = bits_of B k v ++ padding (bits_of B k v) in
+    let w2 : W2.1 ≡ P = ap (λ m. m.1) e2 ∙ ap (λ l. l ++ padding l) w1 in
+    let b2 : W2.0 ≡ B = ap (λ m. m.0) e2 ∙ b1 in
+    let s : stream B bytes ≡ P =
+      ap (λ t. stream t bytes) (sym b2) ∙ known.into_writer-bytes.ensures.bits ∙ ap whole w2 ∙ whole-padded (bits_of B k v) in
+    let er : known.endian-r.result ≡ (B, stream B known.deref.result.now) = known.endian-r.ensures.value in
+    let dr : known.deref.result.now ≡ bytes = known.deref.ensures.value in
+    let rv : known.read_var.result ≡ Ok v =
+      known.read_var.ensures.value ∙ ap (λ m. read_var m.0 k m.1) er ∙ ap (λ l. read_var B k (stream B l)) dr
+        ∙ ap (read_var B k) s ∙ (read-wrote_var B k v (padding (bits_of B k v)) req.0 req.1).0 in
+    elim known.match-read_var.branch [
+      | inl way ↦
+          let f : way.in-Ok-read_var.field-0 ≡ v = cc (sym way.in-Ok-read_var.is ∙ rv) in
+          way.value-is ∙ ap (λ x. eqb x v) f ∙ grind
+      | inr way ↦ absurd (cc (sym way.in-Err-read_var.is ∙ rv))
+    ]

@@ -1,0 +1,331 @@
+-- Copyright 2026 The bitstream-io-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Facts about the stream of bits, which the proofs of the code share, and the laws for callers: reading what was
+-- written gives it back.
+
+from Prim.Native.Nat use bit_and, suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, leb, length, ltb, take, true, ℕ, ⊤,
+    inl, inr, ◌⊎◌, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.bitstream_io.specs use after_unary, after_var, read_var, unary, unary_bits, whole, bits_of, first, from_lsb, from_msb, lsb, msb, pack, padding, short, stream, value
+from native.Bits use bit_and-two-pow-sub-one, two-pow-le-two-pow
+from native.List use drop-drop, drop-nil, get_elem?, get_or, get_or-append, get_or-replicate, take_left, drop_left,
+    take-length as take-all, set, length-append, length-replicate, replicate, replicate-append-replicate
+from native.Nat use div-div-eq-div-mul, mul_assoc, pow-suc
+from std.List use append-nil, append_assoc
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- ---- Lengths
+
+pub low-bit : (n : ℕ) → bit_and n 1 ≡ n % 2
+low-bit = bit_and-two-pow-sub-one 1
+
+pub length-msb : (k v : ℕ) → length (msb k v) ≡ k
+length-msb zero v = refl
+length-msb (suc k) v = ap suc (length-msb k v)
+
+pub length-lsb : (k v : ℕ) → length (lsb k v) ≡ k
+length-lsb zero v = refl
+length-lsb (suc k) v = ap suc (length-lsb k (v / 2))
+
+pub length-bits_of : (big : Bool) (k v : ℕ) → length (bits_of big k v) ≡ k
+length-bits_of true k v = length-msb k v
+length-bits_of false k v = length-lsb k v
+
+pub bits_of-zero : (big : Bool) (v : ℕ) → bits_of big 0 v ≡ []
+bits_of-zero true v = refl
+bits_of-zero false v = refl
+
+pub length-stream : (big : Bool) (l : List ℕ) → length (stream big l) ≡ 8 * length l
+length-stream big [] = refl
+length-stream big (x ∷ l) =
+    length-append (bits_of big 8 x) (stream big l) ∙ omega (length-bits_of big 8 x, length-stream big l)
+
+pub stream-append : (big : Bool) (a b : List ℕ) → stream big (a ++ b) ≡ stream big a ++ stream big b
+stream-append big [] b = refl
+stream-append big (x ∷ a) b = ap (λ r. bits_of big 8 x ++ r) (stream-append big a b)
+    ∙ sym (append_assoc (bits_of big 8 x) (stream big a) (stream big b))
+
+pub stream-one : (big : Bool) (x : ℕ) → stream big [ x ] ≡ bits_of big 8 x
+stream-one big x = append-nil _
+
+drop-length : (n : ℕ) (a b : List ℕ) → length a ≡ n → drop n (a ++ b) ≡ b
+drop-length zero [] b e = refl
+drop-length zero (x ∷ a) b e = absurd (omega (e))
+drop-length (suc n) [] b e = absurd (omega (e))
+drop-length (suc n) (x ∷ a) b e = drop-length n a b (omega (e))
+
+-- The first byte's bits, and those after.
+pub drop-eight : (big : Bool) (x : ℕ) (l : List ℕ) → drop 8 (stream big (x ∷ l)) ≡ stream big l
+drop-eight big x l = drop-length 8 (bits_of big 8 x) (stream big l) (length-bits_of big 8 x)
+
+pub drop-stream : (big : Bool) (q : ℕ) (l : List ℕ) → drop (8 * q) (stream big l) ≡ stream big (drop q l)
+drop-stream big zero l = refl
+drop-stream big (suc q) [] = rw drop-nil refl
+drop-stream big (suc q) (x ∷ l) =
+    let e : 8 * suc q ≡ 8 + 8 * q = omega in
+    ap (λ n. drop n (stream big (x ∷ l))) e
+    ∙ sym (drop-drop (8 * q) 8 (stream big (x ∷ l)))
+    ∙ ap (drop (8 * q)) (drop-eight big x l)
+    ∙ drop-stream big q l
+
+-- ---- The bit at a place
+
+pub drop-cons : (i b : ℕ) (L r : List ℕ) → drop i L ≡ b ∷ r → drop (suc i) L ≡ r
+drop-cons zero b [] r e = absurd (cc (e))
+drop-cons zero b (x ∷ L) r e = cc (e)
+drop-cons (suc i) b [] r e = absurd (cc (e))
+drop-cons (suc i) b (x ∷ L) r e = drop-cons i b L r e
+
+pub take-snoc : (i b : ℕ) (L r : List ℕ) → drop i L ≡ b ∷ r → take (suc i) L ≡ take i L ++ [ b ]
+take-snoc zero b [] r e = absurd (cc (e))
+take-snoc zero b (x ∷ L) r e = let h : x ≡ b = cc (e) in ap (λ y. [ y ]) h
+take-snoc (suc i) b [] r e = absurd (cc (e))
+take-snoc (suc i) b (x ∷ L) r e = ap (λ t. x ∷ t) (take-snoc i b L r e)
+
+pub drop-msb : (k r x : ℕ) (rest : List ℕ) → r < k
+    → drop r (msb k x ++ rest) ≡ x / 2 ^ (k - 1 - r) % 2 ∷ drop (suc r) (msb k x ++ rest)
+drop-msb zero r x rest h = absurd (omega (h))
+drop-msb (suc k) zero x rest h =
+    let e : k ≡ suc k - 1 - 0 = omega in ap (λ n. x / 2 ^ n % 2 ∷ (msb k x ++ rest)) e
+drop-msb (suc k) (suc r) x rest h =
+    let e : k - 1 - r ≡ suc k - 1 - suc r = omega in
+    drop-msb k r x rest (omega (h)) ∙ ap (λ n. x / 2 ^ n % 2 ∷ drop (suc r) (msb k x ++ rest)) e
+
+pub drop-lsb : (k r x : ℕ) (rest : List ℕ) → r < k
+    → drop r (lsb k x ++ rest) ≡ x / 2 ^ r % 2 ∷ drop (suc r) (lsb k x ++ rest)
+drop-lsb zero r x rest h = absurd (omega (h))
+drop-lsb (suc k) zero x rest h =
+    let e : x % 2 ≡ x / 1 % 2 = omega in ap (λ y. y ∷ (lsb k (x / 2) ++ rest)) e
+drop-lsb (suc k) (suc r) x rest h =
+    let P : 2 * 2 ^ r ≡ 2 ^ suc r = omega (pow-suc 2 r) in
+    let e : x / 2 / 2 ^ r ≡ x / 2 ^ suc r = div-div-eq-div-mul x 2 (2 ^ r) ∙ ap (λ p. x / p) P in
+    drop-lsb k r (x / 2) rest (omega (h)) ∙ ap (λ y. y % 2 ∷ drop (suc r) (lsb k (x / 2) ++ rest)) e
+
+-- ---- Adding a bit at the end
+
+pub msb-snoc : (c q b : ℕ) → b < 2 → msb (suc c) (q * 2 + b) ≡ msb c q ++ [ b ]
+msb-snoc zero q b h = let e : (q * 2 + b) / 1 % 2 ≡ b = omega (h) in ap (λ y. [ y ]) e
+msb-snoc (suc c) q b h =
+    let P : 2 ^ suc c ≡ 2 * 2 ^ c = omega (pow-suc 2 c) in
+    let h2 : (q * 2 + b) / 2 ≡ q = omega (h) in
+    let d : (q * 2 + b) / 2 ^ suc c ≡ q / 2 ^ c =
+      ap (λ p. (q * 2 + b) / p) P ∙ sym (div-div-eq-div-mul (q * 2 + b) 2 (2 ^ c)) ∙ ap (λ y. y / 2 ^ c) h2 in
+    ap (λ y. y % 2 ∷ msb (suc c) (q * 2 + b)) d ∙ ap (λ t. q / 2 ^ c % 2 ∷ t) (msb-snoc c q b h)
+
+pub lsb-snoc : (c q b : ℕ) → q < 2 ^ c → b < 2 → lsb (suc c) (q + b * 2 ^ c) ≡ lsb c q ++ [ b ]
+lsb-snoc zero q b lt h = let e : (q + b * 1) % 2 ≡ b = omega (lt, h) in ap (λ y. [ y ]) e
+lsb-snoc (suc c) q b lt h =
+    let P2 : 2 ^ suc c ≡ 2 ^ c * 2 = pow-suc 2 c in
+    let m : b * 2 ^ suc c ≡ b * 2 ^ c * 2 = ap (λ y. b * y) P2 ∙ sym (mul_assoc b (2 ^ c) 2) in
+    let e1 : (q + b * 2 ^ suc c) % 2 ≡ q % 2 = omega (m) in
+    let e2 : (q + b * 2 ^ suc c) / 2 ≡ q / 2 + b * 2 ^ c = omega (m) in
+    let lt2 : q / 2 < 2 ^ c = omega (lt, P2) in
+    ap (λ y. y ∷ lsb (suc c) ((q + b * 2 ^ suc c) / 2)) e1
+    ∙ ap (λ z. q % 2 ∷ lsb (suc c) z) e2
+    ∙ ap (λ t. q % 2 ∷ t) (lsb-snoc c (q / 2) b lt2 h)
+
+pub from_msb-snoc : (l : List ℕ) (b : ℕ) → from_msb (l ++ [ b ]) ≡ from_msb l * 2 + b
+from_msb-snoc [] b = omega
+from_msb-snoc (x ∷ l) b =
+    let n = length l in
+    let len : length (l ++ [ b ]) ≡ suc n = length-append l [ b ] ∙ omega in
+    let p : x * 2 ^ suc n ≡ x * 2 ^ n * 2 = ap (λ y. x * y) (pow-suc 2 n) ∙ sym (mul_assoc x (2 ^ n) 2) in
+    ap (λ m. x * 2 ^ m + from_msb (l ++ [ b ])) len ∙ omega (p, from_msb-snoc l b)
+
+pub from_lsb-snoc : (l : List ℕ) (b : ℕ) → b < 2 → from_lsb (l ++ [ b ]) ≡ from_lsb l + b * 2 ^ length l
+from_lsb-snoc [] b h = omega (h)
+from_lsb-snoc (x ∷ l) b h =
+    let n = length l in
+    let p : b * 2 ^ suc n ≡ b * 2 ^ n * 2 = ap (λ y. b * y) (pow-suc 2 n) ∙ sym (mul_assoc b (2 ^ n) 2) in
+    omega (p, from_lsb-snoc l b h)
+
+pub replicate-snoc : (i x : ℕ) → replicate i x ++ [ x ] ≡ replicate (suc i) x
+unfolding replicate
+replicate-snoc i x =
+    let e : i + 1 ≡ suc i = omega in replicate-append-replicate i 1 x ∙ ap (λ n. replicate n x) e
+
+pub push-then : (w w' r : List ℕ) (b : ℕ) → w' ≡ w ++ [ b ] → w' ++ r ≡ w ++ (b ∷ r)
+push-then w w' r b e = ap (λ x. x ++ r) e ∙ append_assoc w [ b ] r
+
+pub lsb-step : (k i n v : ℕ) → i < k → n ≡ i + 1
+    → v / 2 ^ i % 2 ∷ lsb (k - n) (v / 2 ^ n) ≡ lsb (k - i) (v / 2 ^ i)
+lsb-step k i n v lt e =
+    let ki : k - i ≡ suc (k - n) = omega (lt, e) in
+    let si : suc i ≡ n = omega (e) in
+    let P : 2 ^ i * 2 ≡ 2 ^ n = sym (pow-suc 2 i) ∙ ap (λ m. 2 ^ m) si in
+    let d : v / 2 ^ n ≡ v / 2 ^ i / 2 = ap (λ p. v / p) (sym P) ∙ sym (div-div-eq-div-mul v (2 ^ i) 2) in
+    ap (λ y. v / 2 ^ i % 2 ∷ lsb (k - n) y) d ∙ ap (λ m. lsb m (v / 2 ^ i)) (sym ki)
+
+pub pad-step : (w : List ℕ) → (length w % 8 ≡ 0 → ⊥) → [ 0 ] ++ padding (w ++ [ 0 ]) ≡ padding w
+unfolding replicate
+pad-step w h =
+    let len : length (w ++ [ 0 ]) ≡ length w + 1 = length-append w [ 0 ] in
+    let e : (8 - length w % 8) % 8 ≡ suc ((8 - length (w ++ [ 0 ]) % 8) % 8) = omega (len, h) in
+    ap (λ n. replicate n 0) (sym e)
+
+pub take-length : (i : ℕ) (L : List ℕ) → i ≤ length L → length (take i L) ≡ i
+take-length zero L h = refl
+take-length (suc i) [] h = absurd (omega (h))
+take-length (suc i) (x ∷ L) h = ap suc (take-length i L (omega (h)))
+
+pub small-shift : (b c : ℕ) → b < 2 → c < 8 → (b * 2 ^ c) % 2 ^ 8 ≡ b * 2 ^ c
+small-shift b c h lt =
+    let P : 2 ^ c ≤ 2 ^ 7 = two-pow-le-two-pow c 7 (omega (lt)) in
+    let cases : (b ≡ 0) ⊎ (b ≡ 1) = omega (h) in
+    elim cases [
+      | inl z ↦ let e : b * 2 ^ c ≡ 0 * 2 ^ c = ap (λ y. y * 2 ^ c) z in omega (e)
+      | inr o ↦ let e : b * 2 ^ c ≡ 1 * 2 ^ c = ap (λ y. y * 2 ^ c) o in omega (e, P)
+    ]
+
+-- The byte begun, with one more bit.
+pub snoc-bits : (big : Bool) (c q b q' : ℕ) → q < 2 ^ c → b < 2
+    → q' ≡ cond big (q * 2 + b) (q + b * 2 ^ c) → bits_of big (suc c) q' ≡ bits_of big c q ++ [ b ]
+snoc-bits true c q b q' lt h e = ap (msb (suc c)) e ∙ msb-snoc c q b h
+snoc-bits false c q b q' lt h e = ap (lsb (suc c)) e ∙ lsb-snoc c q b lt h
+
+pub first-none : (s n : ℕ) (L : List ℕ) → ((j : ℕ) → j < n → get_or L j 0 ≡ s → ⊥) → first s (take n L) ≡ None
+first-none s zero L h = refl
+first-none s (suc n) [] h = refl
+first-none s (suc n) (b ∷ L) h =
+    let nb : b ≡ s → ⊥ = h zero (omega) in
+    let e : eqb b s ≡ false = grind (nb) in
+    ap (λ c. cond c (Some 0) (elim (first s (take n L)) [ None ↦ None | Some i ↦ Some (suc i) ])) e
+      ∙ ap (λ o. elim o [ None ↦ None | Some i ↦ Some (suc i) ]) (first-none s n L (λ j lt. h (suc j) (omega (lt))))
+
+pub first-some : (s n m : ℕ) (L r : List ℕ) → n < m → ((j : ℕ) → j < n → get_or L j 0 ≡ s → ⊥)
+    → drop n L ≡ s ∷ r → first s (take m L) ≡ Some n
+first-some s n zero L r lt h d = absurd (omega (lt))
+first-some s zero (suc m) [] r lt h d = let l : length {0} {A = ℕ} [] ≡ length {0} {A = ℕ} (s ∷ r) = ap (length {0} {A = ℕ}) d in absurd (omega (l))
+first-some s zero (suc m) (b ∷ L) r lt h d =
+    let bs : b ≡ s = ap (λ l. get_or l 0 0) d in
+    let e : eqb b s ≡ true = grind (bs) in
+    ap (λ c. cond c (Some 0) (elim (first s (take m L)) [ None ↦ None | Some i ↦ Some (suc i) ])) e
+first-some s (suc n) (suc m) [] r lt h d = let l : length {0} {A = ℕ} [] ≡ length {0} {A = ℕ} (s ∷ r) = ap (length {0} {A = ℕ}) d in absurd (omega (l))
+first-some s (suc n) (suc m) (b ∷ L) r lt h d =
+    let nb : b ≡ s → ⊥ = h zero (omega) in
+    let e : eqb b s ≡ false = grind (nb) in
+    ap (λ c. cond c (Some 0) (elim (first s (take m L)) [ None ↦ None | Some i ↦ Some (suc i) ])) e
+      ∙ ap (λ o. elim o [ None ↦ None | Some i ↦ Some (suc i) ])
+          (first-some s n m L r (omega (lt)) (λ j l2. h (suc j) (omega (l2))) d)
+
+pub drop-get : (n : ℕ) (L r : List ℕ) (b : ℕ) → drop n L ≡ b ∷ r → get_or L n 0 ≡ b
+drop-get zero L r b e = ap (λ l. get_or l 0 0) e
+drop-get (suc n) [] r b e = absurd (cc (e))
+drop-get (suc n) (x ∷ L) r b e = drop-get n L r b e
+
+pub take-set-snoc : (i x : ℕ) (l : List ℕ) → i < length l → take (suc i) (set l i x) ≡ take i l ++ [ x ]
+take-set-snoc i x [] h = absurd (omega (h))
+take-set-snoc zero x (y ∷ l) h = refl
+take-set-snoc (suc i) x (y ∷ l) h = ap (λ t. y ∷ t) (take-set-snoc i x l (omega (h)))
+
+pub pack-snoc : (big : Bool) (n : ℕ) (L : List ℕ)
+    → pack big (suc n) L ≡ pack big n L ++ [ value big (take 8 (drop (8 * n) L)) ]
+pack-snoc big zero L = refl
+pack-snoc big (suc m) L =
+    let e : 8 + 8 * m ≡ 8 * suc m = omega in
+    ap (λ t. value big (take 8 L) ∷ t)
+      (pack-snoc big m (drop 8 L)
+        ∙ ap (λ d. pack big m (drop 8 L) ++ [ value big (take 8 d) ]) (drop-drop (8 * m) 8 L ∙ ap (λ k. drop k L) e))
+
+-- ---- Reading what was written gives it back
+
+pub from_msb-msb : (k v : ℕ) → v < 2 ^ k → from_msb (msb k v) ≡ v
+from_msb-msb zero v h = omega (h)
+from_msb-msb (suc c) v h =
+    let h2 : v / 2 < 2 ^ c = omega (h, pow-suc 2 c) in
+    let ev : v ≡ v / 2 * 2 + v % 2 = omega in
+    let ms : msb (suc c) v ≡ msb c (v / 2) ++ [ v % 2 ] = ap (msb (suc c)) ev ∙ msb-snoc c (v / 2) (v % 2) (omega) in
+    let ih : from_msb (msb c (v / 2)) ≡ v / 2 = from_msb-msb c (v / 2) h2 in
+    ap from_msb ms ∙ from_msb-snoc (msb c (v / 2)) (v % 2) ∙ ap (λ y. y * 2 + v % 2) ih ∙ sym ev
+
+pub from_lsb-lsb : (k v : ℕ) → v < 2 ^ k → from_lsb (lsb k v) ≡ v
+from_lsb-lsb zero v h = omega (h)
+from_lsb-lsb (suc c) v h =
+    let h2 : v / 2 < 2 ^ c = omega (h, pow-suc 2 c) in
+    let st : from_lsb (lsb (suc c) v) ≡ v % 2 + 2 * from_lsb (lsb c (v / 2)) = refl in
+    let ih : from_lsb (lsb c (v / 2)) ≡ v / 2 = from_lsb-lsb c (v / 2) h2 in
+    omega (st, ih)
+
+pub value-bits_of : (big : Bool) (k v : ℕ) → v < 2 ^ k → value big (bits_of big k v) ≡ v
+value-bits_of true k v h = from_msb-msb k v h
+value-bits_of false k v h = from_lsb-lsb k v h
+
+-- k bits written as v, then any bits r: reading k bits gives v back, and leaves r.
+pub read-wrote_var : (big : Bool) (k v : ℕ) (r : List ℕ) → k ≤ 64 → v < 2 ^ k
+    → (read_var big k (bits_of big k v ++ r) ≡ Ok v) × (after_var big k (bits_of big k v ++ r) ≡ r)
+read-wrote_var big k v r hk hv =
+    let lb : length (bits_of big k v) ≡ k = length-bits_of big k v in
+    let la : length (bits_of big k v ++ r) ≡ k + length r = length-append (bits_of big k v) r ∙ ap (λ n. n + length r) lb in
+    let f : ltb 64 k ≡ false = grind (hk) in
+    let g : leb k (length (bits_of big k v ++ r)) ≡ true = grind (la) in
+    let t : take k (bits_of big k v ++ r) ≡ bits_of big k v =
+      ap (λ n. take n (bits_of big k v ++ r)) (sym lb) ∙ take_left (bits_of big k v) r in
+    let d : drop k (bits_of big k v ++ r) ≡ r =
+      ap (λ n. drop n (bits_of big k v ++ r)) (sym lb) ∙ drop_left (bits_of big k v) r in
+    ( rw (f, g, t, value-bits_of big k v hv) refl, rw (f, g, d) refl )
+
+-- A unary code of v, then any bits r: reading it gives v back, and leaves r.
+pub read-unary_bits : (s v : ℕ) (r : List ℕ) → s < 2 → v < 4294967295
+    → (unary s (unary_bits s v ++ r) ≡ Ok v) × (after_unary s (unary_bits s v ++ r) ≡ r)
+read-unary_bits s v r hs hv =
+    let R = replicate v (1 - s) in
+    let L = unary_bits s v ++ r in
+    let lr : length R ≡ v = length-replicate v (1 - s) in
+    let a : L ≡ R ++ (s ∷ r) = append_assoc R [ s ] r in
+    let d : drop v L ≡ s ∷ r = ap (drop v) a ∙ ap (λ n. drop n (R ++ (s ∷ r))) (sym lr) ∙ drop_left R (s ∷ r) in
+    let h : (j : ℕ) → j < v → get_or L j 0 ≡ s → ⊥ =
+      λ j lt e.
+        let g : get_or L j 0 ≡ 1 - s =
+          ap (λ l. get_or l j 0) a ∙ get_or-append R (s ∷ r) 0 j (omega (lt, lr)) ∙ get_or-replicate (1 - s) 0 v lt in
+        absurd (omega (g, e, hs)) in
+    let fs : first s (take 4294967295 L) ≡ Some v = first-some s v 4294967295 L r hv h d in
+    let rest : drop (suc v) L ≡ r = drop-cons v s L r d in
+    ( rw fs refl, rw fs rest )
+
+-- After the padding, every bit written is in a whole byte.
+pub whole-padded : (w : List ℕ) → whole (w ++ padding w) ≡ w ++ padding w
+whole-padded w =
+    let lp : length (w ++ padding w) ≡ length w + (8 - length w % 8) % 8 =
+      length-append w (padding w) ∙ ap (λ n. length w + n) (length-replicate ((8 - length w % 8) % 8) 0) in
+    let e : 8 * (length (w ++ padding w) / 8) ≡ length (w ++ padding w) = omega (lp) in
+    ap (λ n. take n (w ++ padding w)) e ∙ take-all (w ++ padding w)
+
+-- The bits of bytes, then any bits r: n = their number of whole bytes read gives the bytes back.
+pub pack-stream : (big : Bool) (B r : List ℕ) → ((j : ℕ) → j < length B → get_or B j 0 < 256)
+    → pack big (length B) (stream big B ++ r) ≡ B
+pack-stream big [] r h = refl
+pack-stream big (x ∷ B) r h =
+    let S = bits_of big 8 x in
+    let a : stream big (x ∷ B) ++ r ≡ S ++ (stream big B ++ r) = append_assoc S (stream big B) r in
+    let ls : length S ≡ 8 = length-bits_of big 8 x in
+    let t : take 8 (stream big (x ∷ B) ++ r) ≡ S =
+      ap (take 8) a ∙ ap (λ n. take n (S ++ (stream big B ++ r))) (sym ls) ∙ take_left S (stream big B ++ r) in
+    let d : drop 8 (stream big (x ∷ B) ++ r) ≡ stream big B ++ r =
+      ap (drop 8) a ∙ ap (λ n. drop n (S ++ (stream big B ++ r))) (sym ls) ∙ drop_left S (stream big B ++ r) in
+    let hx : x < 2 ^ 8 = h 0 (omega) in
+    let ih = pack-stream big B r (λ j lt. h (suc j) (omega (lt))) in
+    let st : pack big (length (x ∷ B)) (stream big (x ∷ B) ++ r)
+        ≡ value big (take 8 (stream big (x ∷ B) ++ r)) ∷ pack big (length B) (drop 8 (stream big (x ∷ B) ++ r)) = refl in
+    st ∙ ap (λ l. value big l ∷ pack big (length B) (drop 8 (stream big (x ∷ B) ++ r))) t
+       ∙ ap (λ y. y ∷ pack big (length B) (drop 8 (stream big (x ∷ B) ++ r))) (value-bits_of big 8 x hx)
+       ∙ ap (λ l. x ∷ pack big (length B) l) d ∙ ap (λ l. x ∷ l) ih
+
+-- The first n whole bytes of the bits of bytes are those bytes.
+pub pack-stream-take : (big : Bool) (n : ℕ) (B : List ℕ) → n ≤ length B
+    → ((index : ℕ) (item : ℕ) → get_elem? B index ≡ Some item → item < 2 ^ 8)
+    → pack big n (stream big B) ≡ take n B
+pack-stream-take big zero B le h = refl
+pack-stream-take big (suc n) [] le h = absurd (omega (le))
+pack-stream-take big (suc n) (x ∷ B) le h =
+    let S = bits_of big 8 x in
+    let ls : length S ≡ 8 = length-bits_of big 8 x in
+    let t : take 8 (S ++ stream big B) ≡ S = ap (λ m. take m (S ++ stream big B)) (sym ls) ∙ take_left S (stream big B) in
+    let d : drop 8 (S ++ stream big B) ≡ stream big B = ap (λ m. drop m (S ++ stream big B)) (sym ls) ∙ drop_left S (stream big B) in
+    let hx : x < 2 ^ 8 = h 0 x refl in
+    let ih = pack-stream-take big n B (omega (le)) (λ i y e. h (suc i) y e) in
+    let st : pack big (suc n) (stream big (x ∷ B)) ≡ value big (take 8 (S ++ stream big B)) ∷ pack big n (drop 8 (S ++ stream big B)) = refl in
+    st ∙ ap (λ l. value big l ∷ pack big n (drop 8 (S ++ stream big B))) t
+       ∙ ap (λ y. y ∷ pack big n (drop 8 (S ++ stream big B))) (value-bits_of big 8 x hx)
+       ∙ ap (λ l. x ∷ pack big n l) d ∙ ap (λ l. x ∷ l) ih

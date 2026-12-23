@@ -1,0 +1,73 @@
+// Copyright 2026 The bitstream-io-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Writes the fields of a small header, reads them back, and proves something about a function that does.
+
+#![targets("x86_64-linux")]
+
+use bitstream_io::{BitReader, BitWriter, Endianness};
+
+/// Whether `value`, written in `bits` bits and padded to a byte, reads back as `value`. The contract says that it
+/// always does; the proof cites the round trip of `bitstream_io`.
+pub fn reads_back(bits: u32, value: u64, big: bool) -> bool
+    requires { (bits ≤ 64) × (value < 2 ^ bits) }
+    ensures { result ≡ true }
+{
+    let endian = if big { Endianness::BigEndian } else { Endianness::LittleEndian };
+    let mut w = BitWriter::endian(Vec::new(), endian);
+    match w.write_var(bits, value) {
+        Ok(()) => {}
+        Err(_) => return false,
+    }
+    match w.byte_align() {
+        Ok(()) => {}
+        Err(_) => return false,
+    }
+    let bytes = w.into_writer();
+    let mut r = BitReader::endian(&bytes, endian);
+    match r.read_var(bits) {
+        Ok(v) => v == value,
+        Err(_) => false,
+    }
+}
+
+#[unconfined]
+fn main() {
+    // A header: a 3-bit version, a flag, a 12-bit length, a unary count, then two bytes.
+    let mut w = BitWriter::endian(Vec::new(), Endianness::BigEndian);
+    let mut ok = true;
+    for step in [w.write_var(3, 5), w.write_bit(true), w.write_var(12, 0xabc), w.write_unary0(4), w.byte_align()] {
+        ok = ok && step.is_ok();
+    }
+    ok = ok && w.write_bytes(b"hi").is_ok();
+    assert!(ok);
+    let bytes = w.into_writer();
+    for &b in &bytes {
+        print!("{:02x}", b);
+    }
+    println!();
+    assert!(bytes.len() == 5);
+
+    let mut r = BitReader::endian(&bytes, Endianness::BigEndian);
+    match (r.read_var(3), r.read_bit(), r.read_var(12), r.read_unary0()) {
+        (Ok(5), Ok(true), Ok(0xabc), Ok(4)) => println!("header read back"),
+        _ => assert!(false),
+    }
+    r.byte_align();
+    let mut two = [0u8; 2];
+    assert!(r.read_bytes(&mut two).is_ok() && &two == b"hi");
+    match r.read_bit() {
+        Ok(_) => assert!(false),
+        Err(e) => println!("then: {}", e),
+    }
+    match BitWriter::endian(Vec::new(), Endianness::LittleEndian).write_var(4, 16) {
+        Ok(()) => assert!(false),
+        Err(e) => println!("16 in 4 bits: {}", e),
+    }
+
+    let all = reads_back(0, 0, true) && reads_back(1, 1, false) && reads_back(7, 100, true)
+        && reads_back(12, 0xabc, false) && reads_back(33, 0x1_2345_6789, true)
+        && reads_back(63, 0x7fff_ffff_ffff_ffff, false) && reads_back(64, 0xffff_ffff_ffff_ffff, true);
+    assert!(all);
+    println!("every width read back");
+}

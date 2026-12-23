@@ -1,0 +1,12 @@
+{
+  "name": "bitstream-io-rattle",
+  "version": "0.1.0",
+  "description": "Use bitstream-io-rattle, proved bit streams for Rattle, with the interface of the Rust crate bitstream-io: BitReader and BitWriter over bytes, big and little endian, n-bit unsigned values, single bits, unary codes, byte alignment and whole bytes. Use when Rattle code reads or writes a binary format whose fields are not whole bytes, or when a proof has to say which bits a field is.",
+  "author": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "license": "GPL-3.0-only",
+  "homepage": "https://github.com/jiayaoqijia/bitstream-io-rattle",
+  "repository": "https://github.com/jiayaoqijia/bitstream-io-rattle"
+}

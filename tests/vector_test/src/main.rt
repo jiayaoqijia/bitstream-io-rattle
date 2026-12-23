@@ -1,0 +1,259 @@
+// Copyright 2026 The bitstream-io-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Reads the file named on the command line, which tests/oracle wrote, runs each case on the port and compares the
+// answers. The first lines of tests/oracle say how to read it.
+
+#![targets("x86_64-linux")]
+
+use bitstream_io::{BitReader, BitWriter, Endianness, Error};
+
+const HEX: &[u8; 16] = b"0123456789abcdef";
+
+fn digit(c: u8) -> u8
+    ensures { result < 16 }
+{
+    if c >= b'0' && c <= b'9' {
+        c - b'0'
+    } else if c >= b'a' && c <= b'f' {
+        c - b'a' + 10
+    } else {
+        0
+    }
+}
+
+fn ends(c: u8) -> bool {
+    c == b' ' || c == b'|' || c == b'\n'
+}
+
+// Past the space after a field, but not past the `|` or the end of the line.
+fn past(data: &[u8], i: usize) -> usize {
+    if i < data.len() && data[i] == b' ' { i + 1 } else { i }
+}
+
+// The hexadecimal number at `from`, and where the next field starts.
+fn number(data: &[u8], from: usize) -> (u64, usize) {
+    let mut i = from;
+    let mut value: u64 = 0;
+    while i < data.len() && !ends(data[i]) {
+        if value < 1 << 60 {
+            value = value * 16 + digit(data[i]) as u64;
+        }
+        i += 1;
+    }
+    (value, past(data, i))
+}
+
+// The bytes at `from`, two hexadecimal digits each, and where the next field starts.
+fn bytes(data: &[u8], from: usize) -> (Vec<u8>, usize) {
+    let mut out = Vec::new();
+    let mut i = from;
+    if i < data.len() && data[i] == b'-' {
+        return (out, past(data, i + 1));
+    }
+    while i < data.len() && i + 1 < data.len() && !ends(data[i]) {
+        out.push(digit(data[i]) * 16 + digit(data[i + 1]));
+        i += 2;
+    }
+    (out, past(data, i))
+}
+
+fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
+    if bytes.is_empty() {
+        out.push(b'-');
+    }
+    for &b in bytes {
+        out.push(HEX[(b / 16) as usize]);
+        out.push(HEX[(b % 16) as usize]);
+    }
+}
+
+fn put_number(out: &mut Vec<u8>, n: u64) {
+    let mut tmp = [0u8; 16];
+    let mut k = 0;
+    let mut r = n;
+    while k < 16 {
+        tmp[k] = HEX[(r % 16) as usize];
+        r /= 16;
+        k += 1;
+        if r == 0 {
+            break;
+        }
+    }
+    while k > 0 {
+        k -= 1;
+        if k < 16 {
+            out.push(tmp[k]);
+        }
+    }
+}
+
+fn put_error(out: &mut Vec<u8>, e: Error) {
+    out.push(b'x');
+    match e {
+        Error::UnexpectedEof => out.push(b'1'),
+        Error::ExcessiveBitsRead => out.push(b'2'),
+        Error::ExcessiveBitsWritten => out.push(b'3'),
+        Error::ExcessiveValue => out.push(b'4'),
+        _ => out.push(b'9'),
+    }
+}
+
+fn put_done(out: &mut Vec<u8>, r: Result<(), Error>) {
+    match r {
+        Ok(()) => out.push(b'0'),
+        Err(e) => put_error(out, e),
+    }
+}
+
+fn put_count(out: &mut Vec<u8>, r: Result<u64, Error>) {
+    match r {
+        Ok(n) => put_number(out, n),
+        Err(e) => put_error(out, e),
+    }
+}
+
+fn put_unary(out: &mut Vec<u8>, r: Result<u32, Error>) {
+    match r {
+        Ok(n) => put_number(out, n as u64),
+        Err(e) => put_error(out, e),
+    }
+}
+
+fn endian(c: u8) -> Endianness {
+    if c == b'b' { Endianness::BigEndian } else { Endianness::LittleEndian }
+}
+
+// A reader's ops from `from` to the `|`, and their answers.
+fn reader(data: &[u8], e: u8, from: usize) -> (Vec<u8>, usize) {
+    let (input, mut i) = bytes(data, from);
+    let mut r = BitReader::endian(&input, endian(e));
+    let mut out = Vec::new();
+    let mut first = true;
+    while i < data.len() && data[i] != b'|' && data[i] != b'\n' {
+        let op = data[i];
+        i = past(data, i + 1);
+        if !first {
+            out.push(b' ');
+        }
+        first = false;
+        if op == b'b' {
+            match r.read_bit() {
+                Ok(b) => out.push(if b { b'1' } else { b'0' }),
+                Err(e) => put_error(&mut out, e),
+            }
+        } else if op == b'v' {
+            let (k, next) = number(data, i);
+            i = next;
+            put_count(&mut out, r.read_var(if k < 1000 { k as u32 } else { 1000 }));
+        } else if op == b'z' {
+            put_unary(&mut out, r.read_unary0());
+        } else if op == b'o' {
+            put_unary(&mut out, r.read_unary1());
+        } else if op == b's' {
+            let (k, next) = number(data, i);
+            i = next;
+            put_done(&mut out, r.skip(if k < 100000 { k as u32 } else { 100000 }));
+        } else if op == b'y' {
+            let (n, next) = number(data, i);
+            i = next;
+            let mut buf = Vec::new();
+            while (buf.len() as u64) < n && buf.len() < 1000 {
+                buf.push(0x2a);
+            }
+            match r.read_bytes(&mut buf) {
+                Ok(()) => put_bytes(&mut out, &buf),
+                Err(e) => put_error(&mut out, e),
+            }
+        } else if op == b'q' {
+            out.push(if r.byte_aligned() { b'1' } else { b'0' });
+        } else {
+            r.byte_align();
+            out.push(b'0');
+        }
+    }
+    (out, if i < data.len() { i + 1 } else { data.len() })
+}
+
+// A writer's ops from `from` to the `|`, their answers, and the bytes that it gives.
+fn writer(data: &[u8], e: u8, from: usize) -> (Vec<u8>, usize) {
+    let mut w = BitWriter::endian(Vec::new(), endian(e));
+    let mut out = Vec::new();
+    let mut i = from;
+    while i < data.len() && data[i] != b'|' && data[i] != b'\n' {
+        let op = data[i];
+        i = past(data, i + 1);
+        if op == b'b' {
+            let (x, next) = number(data, i);
+            i = next;
+            put_done(&mut out, w.write_bit(x == 1));
+        } else if op == b'v' {
+            let (k, next) = number(data, i);
+            let (v, after) = number(data, next);
+            i = after;
+            put_done(&mut out, w.write_var(if k < 1000 { k as u32 } else { 1000 }, v));
+        } else if op == b'z' || op == b'o' {
+            let (n, next) = number(data, i);
+            i = next;
+            let n = if n < 100000 { n as u32 } else { 100000 };
+            put_done(&mut out, if op == b'z' { w.write_unary0(n) } else { w.write_unary1(n) });
+        } else if op == b'y' {
+            let (b, next) = bytes(data, i);
+            i = next;
+            put_done(&mut out, w.write_bytes(&b));
+        } else if op == b'q' {
+            out.push(if w.byte_aligned() { b'1' } else { b'0' });
+        } else {
+            put_done(&mut out, w.byte_align());
+        }
+        out.push(b' ');
+    }
+    out.extend_from_slice(b"= ");
+    put_bytes(&mut out, &w.into_writer());
+    (out, if i < data.len() { i + 1 } else { data.len() })
+}
+
+#[unconfined]
+fn main() {
+    let mut passed: u64 = 0;
+    let mut failed: u64 = 0;
+    let path = match std::env::args().nth(1) {
+        Some(path) => path,
+        None => {
+            println!("name the file that tests/oracle wrote");
+            std::process::exit(2);
+        }
+    };
+    let data = match std::fs::read(&path) {
+        Ok(data) => data,
+        Err(_) => {
+            println!("cannot read {}", path);
+            std::process::exit(2);
+        }
+    };
+    let mut from = 0;
+    while from < data.len() {
+        let k = data[from];
+        let e = if from + 2 < data.len() { data[from + 2] } else { b'b' };
+        let (got, begin) = if k == b'r' { reader(&data, e, from + 4) } else { writer(&data, e, from + 4) };
+        let mut end = begin;
+        while end < data.len() && data[end] != b'\n' {
+            end += 1;
+        }
+        if begin <= end && end <= data.len() && got.as_slice() == &data[begin..end] {
+            if passed < 1 << 60 {
+                passed += 1;
+            }
+        } else if failed < 1 << 60 {
+            failed += 1;
+            if failed < 20 {
+                println!("wrong: the case at byte {}, which the port answers {}", from, String::from_utf8_lossy(&got));
+            }
+        }
+        from = if end < data.len() { end + 1 } else { data.len() };
+    }
+    println!("vector_test: {} passed, {} failed", passed, failed);
+    if failed != 0 || passed < 2 {
+        std::process::exit(1);
+    }
+}

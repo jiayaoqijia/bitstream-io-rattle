@@ -1,0 +1,154 @@
+-- Copyright 2026 The bitstream-io-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Bytes as a stream of bits, as the Rust crate `bitstream-io` reads and writes them.
+--
+-- A bit is a ℕ, 0 or 1, and a stream is the list of its bits. Big endian takes the bits of each byte from the highest,
+-- and a value of k bits has its highest bit first; little endian takes them from the lowest, and a value has its lowest
+-- bit first. A reader is the list of the bits that are left. When a read asks for more bits than are left, it fails,
+-- and the bits of the byte that it has begun stay while the whole bytes after them are gone, as with the crate over a
+-- slice. A writer is the list of the bits written, and the bytes that it gives are those of its whole bytes.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, leb, length, ltb, take, true, ℕ, ⊤,
+    ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.bitstream_io.types use Endianness, Error
+from native.List use replicate
+
+pub mod RoundTrip
+
+-- ---- Bits and values
+
+-- Whether the endianness is big endian.
+abbrev pub big : Endianness → Bool
+big Endianness.BigEndian = true
+big Endianness.LittleEndian = false
+
+-- The k low bits of v, the highest first.
+abbrev pub msb : ℕ → ℕ → List ℕ
+msb zero v = []
+msb (suc k) v = v / 2 ^ k % 2 ∷ msb k v
+
+-- The k low bits of v, the lowest first.
+abbrev pub lsb : ℕ → ℕ → List ℕ
+lsb zero v = []
+lsb (suc k) v = v % 2 ∷ lsb k (v / 2)
+
+-- The k low bits of v in the order of the endianness: `big` is big endian.
+abbrev pub bits_of : Bool → ℕ → ℕ → List ℕ
+bits_of true k v = msb k v
+bits_of false k v = lsb k v
+
+-- The number of bits, the first the highest.
+abbrev pub from_msb : List ℕ → ℕ
+from_msb [] = 0
+from_msb (b ∷ l) = b * 2 ^ length l + from_msb l
+
+-- The number of bits, the first the lowest.
+abbrev pub from_lsb : List ℕ → ℕ
+from_lsb [] = 0
+from_lsb (b ∷ l) = b + 2 * from_lsb l
+
+abbrev pub value : Bool → List ℕ → ℕ
+value true l = from_msb l
+value false l = from_lsb l
+
+-- The bits of the bytes.
+abbrev pub stream : Bool → List ℕ → List ℕ
+stream big [] = []
+stream big (x ∷ l) = bits_of big 8 x ++ stream big l
+
+-- The first n bytes that the bits make.
+abbrev pub pack : Bool → ℕ → List ℕ → List ℕ
+pack big zero l = []
+pack big (suc n) l = value big (take 8 l) ∷ pack big n (drop 8 l)
+
+-- ---- Reading, from the bits l that are left
+
+-- What is left after a read that fails for want of bits: the bits of the byte begun.
+abbrev pub short : List ℕ → List ℕ
+short l = take (length l % 8) l
+
+-- What is left after a read of k bits that fails: the bits of the byte begun, which the crate holds. When the bits
+-- wanted past them are whole bytes, the crate empties its queue first: in big endian nothing is left, and in little
+-- endian as many bits, each 0.
+abbrev pub cut : Bool → ℕ → List ℕ → List ℕ
+cut big k l =
+    cond (eqb ((k + 8 - length l % 8) % 8) 0) (cond big [] (replicate (length l % 8) 0)) (short l)
+
+abbrev pub read_bit : List ℕ → Result Bool Error
+read_bit [] = Err Error.UnexpectedEof
+read_bit (b ∷ l) = Ok (eqb b 1)
+
+-- k bits as an unsigned number, k at most 64.
+abbrev pub read_var : Bool → ℕ → List ℕ → Result ℕ Error
+read_var big k l =
+    cond (ltb 64 k) (Err Error.ExcessiveBitsRead)
+      (cond (leb k (length l)) (Ok (value big (take k l))) (Err Error.UnexpectedEof))
+
+abbrev pub after_var : Bool → ℕ → List ℕ → List ℕ
+after_var big k l = cond (ltb 64 k) l (cond (leb k (length l)) (drop k l) (cut big k l))
+
+-- k bits skipped, any number of them.
+abbrev pub skip : ℕ → List ℕ → Result ⊤ Error
+skip k l = cond (leb k (length l)) (Ok tt) (Err Error.UnexpectedEof)
+
+-- A skip that fails reads 64 bits at a time while it can, and then fails as a read does.
+abbrev pub skip_cut : Bool → ℕ → List ℕ → List ℕ
+skip_cut big k l =
+    cond (ltb k 64) (cut big k l)
+      (cond (ltb (length l / 64) (k / 64)) (cut big 64 (drop (64 * (length l / 64)) l))
+        (cut big (k % 64) (drop (64 * (k / 64)) l)))
+
+abbrev pub after_skip : Bool → ℕ → List ℕ → List ℕ
+after_skip big k l = cond (leb k (length l)) (drop k l) (skip_cut big k l)
+
+-- Where the first bit s is.
+abbrev pub first : ℕ → List ℕ → Option ℕ
+first s [] = None
+first s (b ∷ l) = cond (eqb b s) (Some 0) (elim (first s l) [ None ↦ None | Some i ↦ Some (suc i) ])
+
+-- How many bits come before the stop bit s. The count is a u32, so a run of 2 ^ 32 - 1 bits or more without the stop
+-- bit is refused as an excessive value, as soon as that many have been read. A run that meets the end leaves the bits
+-- of the last byte, which the crate holds then.
+abbrev pub unary : ℕ → List ℕ → Result ℕ Error
+unary s l =
+    elim (first s (take (2 ^ 32 - 1) l)) [
+      | None ↦ cond (ltb (length l) (2 ^ 32 - 1)) (Err Error.UnexpectedEof) (Err Error.ExcessiveValue)
+      | Some i ↦ Ok i
+    ]
+
+abbrev pub after_unary : ℕ → List ℕ → List ℕ
+after_unary s l =
+    elim (first s (take (2 ^ 32 - 1) l)) [
+      | None ↦ cond (ltb (length l) (2 ^ 32 - 1)) (drop (length l - 8) l) (short l)
+      | Some i ↦ drop (suc i) l
+    ]
+
+-- n whole bytes, each of eight bits read as by `read_var`.
+abbrev pub after_bytes : ℕ → List ℕ → List ℕ
+after_bytes n l = cond (leb (8 * n) (length l)) (drop (8 * n) l) (short l)
+
+-- ---- Writing, after the bits w
+
+-- k bits of v, k at most 64; 0 bits of any value write nothing.
+abbrev pub write_var : ℕ → ℕ → Result ⊤ Error
+write_var k v =
+    cond (ltb 64 k) (Err Error.ExcessiveBitsWritten)
+      (cond (eqb k 0) (Ok tt) (cond (ltb v (2 ^ k)) (Ok tt) (Err Error.ExcessiveValue)))
+
+abbrev pub wrote_var : Bool → ℕ → ℕ → List ℕ → List ℕ
+wrote_var big k v w = cond (ltb 64 k || (ltb 0 k && leb (2 ^ k) v)) w (w ++ bits_of big k v)
+
+-- v bits that aren't s, then s.
+abbrev pub unary_bits : ℕ → ℕ → List ℕ
+unary_bits s v = replicate v (1 - s) ++ [ s ]
+
+-- The zeros that fill the last byte.
+abbrev pub padding : List ℕ → List ℕ
+padding w = replicate ((8 - length w % 8) % 8) 0
+
+-- The bits of the whole bytes of what was written.
+abbrev pub whole : List ℕ → List ℕ
+whole w = take (8 * (length w / 8)) w
