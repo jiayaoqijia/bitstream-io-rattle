@@ -156,6 +156,30 @@ impl<'a> BitReader<'a> {
         bit as u64
     }
 
+    /// The next bits, up to `want` of them and at most those left in the byte begun, at once.
+    fn take_part(&mut self, want: usize) -> (u64, usize)
+        requires { (1 ≤ want) × (want ≤ length self.old.1) }
+        ensures same { self.new.0 ≡ self.old.0 }
+        ensures count { (1 ≤ result.1) × (result.1 ≤ want) × (result.1 ≤ 8) }
+        ensures value { result.0 ≡ specs.value self.old.0 (take result.1 self.old.1) }
+        ensures rest { self.new.1 ≡ drop result.1 self.old.1 }
+        ensures small { result.0 < 2 ^ result.1 }
+    {
+        let u = self.used as usize;
+        let left = 8 - u;
+        let n = if want < left { want } else { left };
+        let x = self.bytes[0] as u64;
+        let mask = (1u64 << n) - 1;
+        let part = if self.big { (x >> (left - n)) & mask } else { (x >> u) & mask };
+        if n == left {
+            self.bytes = &self.bytes[1..];
+            self.used = 0;
+        } else {
+            self.used += n as u8;
+        }
+        (part, n)
+    }
+
     /// The next `k` bits as a number, when they are there.
     fn take_bits(&mut self, k: usize) -> u64
         requires { (k ≤ 64) × (k ≤ length self.old.1) }
@@ -164,16 +188,21 @@ impl<'a> BitReader<'a> {
         ensures rest { self.new.1 ≡ drop k self.old.1 }
         ensures small { result < 2 ^ k }
     {
+        if k == 1 {
+            return self.take_bit();
+        }
         let mut v: u64 = 0;
         let mut i: usize = 0;
         while i < k {
-            let b = self.take_bit();
+            let got = self.take_part(k - i);
+            let part = got.0;
+            let n = got.1;
             if self.big {
-                v = v * 2 + b;
-            } else if b == 1 {
-                v = v + (1u64 << i);
+                v = (v << n) + part;
+            } else {
+                v = v + (part << i);
             }
-            i += 1;
+            i += n;
         }
         v
     }
@@ -310,12 +339,25 @@ impl<'a> BitReader<'a> {
             self.bytes = &self.bytes[n..];
             return Ok(());
         }
+        // A byte begun: each byte is the rest of one byte and the start of the next, as the crate shifts them.
         let mut i = 0;
         while i < n {
-            buf[i] = self.take_bits(8) as u8;
+            buf[i] = self.across(i);
             i += 1;
         }
+        self.bytes = &self.bytes[n..];
         Ok(())
+    }
+
+    /// The byte that starts `i` bytes after the bits left in the byte begun: their rest, and the start of the next.
+    fn across(&self, i: usize) -> u8
+        requires { (8 * i + 8 ≤ length self.now.1) × (length self.now.1 % 8 ≢ 0) }
+        ensures { result ≡ specs.value self.now.0 (take 8 (drop (8 * i) self.now.1)) }
+    {
+        let u = self.used as u32;
+        let b0 = self.bytes[i];
+        let b1 = self.bytes[i + 1];
+        if self.big { (b0 << u) + (b1 >> (8 - u)) } else { (b0 >> u) + (b1 << (8 - u)) }
     }
 }
 
@@ -372,22 +414,53 @@ impl BitWriter {
         self.bytes.push(x);
     }
 
+    /// `n` bits of `part`, which fit in the byte begun, at once.
+    fn put_part(&mut self, n: u32, part: u64)
+        requires { (1 ≤ n) × (part < 2 ^ n) × (length self.old.1 % 8 + n ≤ 8) }
+        ensures { self.new ≡ (self.old.0, self.old.1 ++ specs.bits_of self.old.0 n part) }
+    {
+        let q = self.queue as u64;
+        let c = self.count as u32;
+        let w = if self.big { (q << n) + part } else { q + (part << c) };
+        if c + n == 8 {
+            self.bytes.push(w as u8);
+            self.queue = 0;
+            self.count = 0;
+        } else {
+            self.queue = w as u8;
+            self.count = (c + n) as u8;
+        }
+    }
+
+    /// `k` bits of `value`, as many at once as fit in the byte begun.
     fn put_bits(&mut self, k: u32, value: u64)
         requires { k ≤ 64 }
         ensures { self.new ≡ (self.old.0, self.old.1 ++ specs.bits_of self.old.0 k value) }
     {
+        let mut i: u32 = 0;
+        while i < k {
+            let room = 8 - self.count as u32;
+            let n = if k - i < room { k - i } else { room };
+            let mask = (1u64 << n) - 1;
+            let part = if self.big { (value >> (k - i - n)) & mask } else { (value >> i) & mask };
+            self.put_part(n, part);
+            i += n;
+        }
+    }
+
+    /// A whole byte after the bits of a byte begun: the queue's bits and the start of `x` make a byte, and the rest of
+    /// `x` stays, as the crate shifts them.
+    fn put_across(&mut self, x: u8)
+        requires { length self.old.1 % 8 ≢ 0 }
+        ensures { self.new ≡ (self.old.0, self.old.1 ++ specs.bits_of self.old.0 8 x) }
+    {
+        let c = self.count as u32;
         if self.big {
-            let mut i = k;
-            while i > 0 {
-                self.put_bit(((value >> (i - 1)) & 1) as u8);
-                i -= 1;
-            }
+            self.bytes.push((self.queue << (8 - c)) + (x >> c));
+            self.queue = x & ((1u8 << c) - 1);
         } else {
-            let mut i = 0;
-            while i < k {
-                self.put_bit(((value >> i) & 1) as u8);
-                i += 1;
-            }
+            self.bytes.push(self.queue + (x << c));
+            self.queue = x >> (8 - c);
         }
     }
 
@@ -457,7 +530,7 @@ impl BitWriter {
             if self.byte_aligned() {
                 self.put_byte(x);
             } else {
-                self.put_bits(8, x as u64);
+                self.put_across(x);
             }
         }
         Ok(())

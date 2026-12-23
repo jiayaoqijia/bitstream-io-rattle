@@ -74,6 +74,9 @@ A writer's `into_writer` says `stream big result ≡ whole w`. `Rattle.bitstream
   `after_var big k (bits_of big k v ++ r) ≡ r`.
 - `read-unary_bits s v r hs hv`: the same for a unary code, with `s < 2` and `v < 2 ^ 32 - 1`.
 - `whole-padded w`: `whole (w ++ padding w) ≡ w ++ padding w`, so after `byte_align` nothing is lost.
+- `first-bits-big r x hr hx` and `first-bits-little r x hr`: for `r ≤ 8`, the first `r` bits of a byte `x < 256` make
+  `x / 2 ^ (8 - r)` in big endian, and `bit_and x (2 ^ r - 1)` in little endian: a field at the start of a byte, as a
+  shift or a mask.
 - The example's `reads_back` chains them: the bits written are `bits_of big k v ++ padding _`, `into_writer` keeps them
   all, and reading cites `read-wrote_var`.
 

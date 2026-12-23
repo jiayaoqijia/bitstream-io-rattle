@@ -53,8 +53,8 @@
 > `io::Read` and `io::Write` (here a reader reads a `&[u8]` and a writer fills a `Vec<u8>`), values of other types
 > than `u64`, `read_to`, `BitCounter`, `ByteReader`, Huffman trees and the rest listed [below](#what-is-missing).
 > **Limits:** after a unary read that meets the end, the crate keeps the last byte in a state that the port does not
-> have, and the tests stop there. It is 1.2 to 8.3 times slower than the crate, and 160 to 230 times slower on whole
-> bytes read after a byte begun; see [Benchmarks](#benchmarks).
+> have, and the tests stop there. It is as fast as the crate on whole bytes, and 1.0 to 2.6 times slower on the rest;
+> see [Benchmarks](#benchmarks).
 
 `bitstream-io` reads and writes values that aren't whole bytes: a 3-bit version, a flag, a 12-bit length, a unary
 count, as in codecs and compressed formats. A `BitReader` takes bits from bytes and a `BitWriter` packs them into
@@ -89,7 +89,7 @@ assert!(r.read_bit() == Err(Error::UnexpectedEof));
 | Nothing panics, every call ends, and no memory is read or written that shouldn't be | **Proved** |
 | It gives the same results as the Rust crate, in 200,268 cases | **Tested** |
 | The messages of the errors are the crate's | **Tested** in the example only |
-| It is 1.2 to 8.3 times slower than the Rust crate, and much slower on bytes read after a byte begun | **Measured**, on one machine |
+| It is as fast as the Rust crate on whole bytes, and 1.0 to 2.6 times slower on the rest | **Measured**, on one machine |
 
 ## Features
 
@@ -188,7 +188,7 @@ into_writer       = the bytes of the whole bytes written; the bits of a byte beg
 A read that fails keeps the bits of the byte begun, as the crate does, with two exceptions that the definition has
 too: in big endian it keeps none when the bits wanted past them are whole bytes, and in little endian it keeps as many
 0 bits then. The full text, in AnTT, is 86 lines. The round trip and the facts that the proofs share, in
-[`bitstream_io/specs/RoundTrip.antt`](bitstream_io/specs/RoundTrip.antt), add 271.
+[`bitstream_io/specs/RoundTrip.antt`](bitstream_io/specs/RoundTrip.antt), add 488.
 
 ```mermaid
 flowchart LR
@@ -231,6 +231,9 @@ laws for callers:
 | `whole-padded` | Bits written and then padded are whole bytes: `whole (w ++ padding w) ≡ w ++ padding w` |
 | `pack-stream` | The bytes that the bits of bytes make are those bytes |
 | `value-bits_of` | The `k` bits of `v < 2 ^ k` make `v`, in either endianness |
+| `first-bits-big` | The first `r` bits of a byte `x`, big endian, make `x >> (8 - r)` |
+| `first-bits-little` | The first `r` bits of a byte `x`, little endian, make `x & (2 ^ r - 1)` |
+| `msb-split`, `lsb-split` | The bits of a number of `a + b` bits are its `a` bits and its `b` bits, in either order |
 
 [`example`](example) has a function, `reads_back`, whose contract says that every value of 0 to 64 bits, written,
 padded, turned into bytes and read again, comes back. Its proof cites `whole-padded` and `read-wrote_var`.
@@ -259,22 +262,27 @@ Lines, without comments and blank ones:
 
 | Code | Contracts | Definition, and laws for callers with their proofs | Proofs of the code |
 |--:|--:|--:|--:|
-| 331 | 69 | 357 | 556 |
+| 381 | 81 | 574 | 850 |
 
 Most of it went to what a reader has left after a read that fails, which the crate never documents. Probes of the
 crate showed that it keeps the bits of the byte begun, except when the bits that it still wanted were whole bytes, and
 that a skip of 64 bits or more fails a chunk of 64 at a time; the definition says the same, and the 200,268 cases
-check it. The rest was the loops that take and put one bit at a time, whose answers carry the value made so far.
+check it. The rest went to taking and putting as many bits of a byte as fit at once: lemmas that cut the bits of a
+number in two and join them again, and answers that carry the value made so far.
 
 ## Design
 
-**Reading.** A reader holds the bytes that are left and how many bits of the first are used. `take_bit` reads one
-bit, from the top or the bottom of the byte; `take_bits` makes a value of up to 64 of them. When no byte is begun,
-`read_bytes` copies the bytes as they are. The crate keeps a queue of the bits of the byte begun and reads whole bytes
-from an `io::Read` into it, eight at a time.
+**Reading.** A reader holds the bytes that are left and how many bits of the first are used. `take_part` takes as
+many of the bits wanted as the byte begun has left, with a shift and a mask, and `take_bits` joins up to nine such
+parts into a value of up to 64 bits; a single bit goes through `take_bit`. When no byte is begun, `read_bytes` copies
+the bytes as they are. After a byte begun, it makes each byte of the rest of one byte and the start of the next, as
+the crate shifts them. The crate keeps a queue of the bits of the byte begun and reads whole bytes from an `io::Read`
+into it, eight at a time.
 
-**Writing.** A writer holds the whole bytes written, a queue of up to seven bits and their count. `put_bit` adds one,
-and pushes the byte when there are eight. `write_bytes` pushes each byte as it is when no byte is begun.
+**Writing.** A writer holds the whole bytes written, a queue of up to seven bits and their count. `put_part` adds as
+many bits as the byte begun has room for at once, and pushes the byte when it is full; `put_bits` makes a value of
+such parts. `write_bytes` pushes each byte as it is when no byte is begun, and otherwise joins the queue with the start
+of the byte and keeps the rest of it, as the crate does.
 
 ```mermaid
 flowchart LR
@@ -360,7 +368,7 @@ don't, and the bytes that `into_writer` gives. A reader's case stops after a una
 crate then keeps the last byte in a state that the port does not have. The [quickstart](#quickstart) has the commands.
 
 <details>
-<summary><b>Nineteen planted bugs, and the build refused each of them</b></summary>
+<summary><b>Thirty planted bugs, and the build refused each of them</b></summary>
 
 A contract can be proved and still say too little. As a check on that, these bugs were planted one at a time:
 
@@ -382,13 +390,27 @@ A contract can be proved and still say too little. As a check on that, these bug
 - `into_writer` adds the byte begun
 - a reader reads little endian as big
 
+When `take_bits` and `put_bits` came to take and put as many bits of a byte as fit at once, and `read_bytes` and
+`write_bytes` to shift a byte at a time, these were planted in the new steps:
+
+- `take_part` moves on by one bit whatever it took, and counts one bit fewer left in the byte begun
+- `take_bits` puts little-endian parts at the place of their width, and reads a bit for a read of 0 bits
+- `across` shifts the second byte one place too few in little endian
+- `read_bytes` always fails after a byte begun
+- `put_part` counts one bit fewer in the byte begun
+- `put_bits` takes the big-endian part from the wrong place, and counts one bit more of room
+- `put_across` keeps one bit too many of the byte in little endian
+- `write_bytes` shifts when no byte is begun, and pushes as it is when one is
+
 Each time the build stopped with a goal that was open or false for some value, and made no executable. Ten more were
 refused only because a proof no longer fit the code, so they aren't counted: `take_bits` forgetting a bit in big
 endian, `cut` testing the wrong remainder and leaving zeros in big endian, `last_byte` dropping a byte begun, a unary
 read counting the stop bit, `read_bytes` taking seven bits a byte, `put_bits` writing big-endian bits one place low, a
-unary write writing the stop bit first, a writer padding with 1 bits, and `write_bytes` writing seven bits. Two
-harmless twins were accepted, as they should be: `has` adding in another order, and `skip` failing the rest of a long
-skip with `k % 32` bits for `k % 64`, which keeps the same bits since only the remainder by 8 matters.
+unary write writing the stop bit first, a writer padding with 1 bits, and `write_bytes` writing seven bits; and two in
+the new steps, `take_part` reading big-endian bits one place too far right and `read_bytes` moving on one byte too few
+after a byte begun. Three harmless twins were accepted, as they should be: `has` adding in another order, `skip`
+failing the rest of a long skip with `k % 32` bits for `k % 64`, which keeps the same bits since only the remainder by
+8 matters, and `take_part` taking all the bits wanted also when they are just what the byte has left.
 
 </details>
 
@@ -396,32 +418,35 @@ skip with `k % 32` bits for `k % 64`, which keeps the same bits since only the r
 
 Nanoseconds per KiB of input or output, and the lower the better. `Rust` is `bitstream-io` 4.10.0 reading a `&[u8]`
 and writing a `Vec<u8>`, compiled by rustc 1.97 with LTO. Rattle always assumes a processor with AVX2, and the last
-column lets rustc assume it too. Each figure is the best of three runs, each the best of nine, over 16 KiB.
+column lets rustc assume it too. Each figure is the best of nine runs, each the best of nine, over 16 KiB.
 
 | Call | Endian | This crate | Rust | Rust with AVX2 |
 |:--|:--|--:|--:|--:|
-| `read_var(1)` | big | 24,276 ns | 16,882 ns | 16,881 ns |
-| `read_var(7)` | big | 24,708 ns | 4,446 ns | 4,446 ns |
-| `read_var(32)` | big | 13,846 ns | 2,847 ns | 2,847 ns |
-| `read_unary0` | big | 55,791 ns | 22,156 ns | 22,448 ns |
-| `read_bytes`, aligned | big | 31.9 ns | 24.4 ns | 24.6 ns |
-| `read_bytes`, after one bit | big | 21,686 ns | 111 ns | 93.8 ns |
-| `write_var(7)` | big | 7,860 ns | 6,521 ns | 6,518 ns |
-| `write_var(32)` | big | 10,212 ns | 1,934 ns | 1,937 ns |
-| `read_var(1)` | little | 22,005 ns | 13,089 ns | 13,089 ns |
-| `read_var(7)` | little | 22,541 ns | 4,718 ns | 4,718 ns |
-| `read_var(32)` | little | 20,577 ns | 2,468 ns | 2,468 ns |
-| `read_unary0` | little | 54,931 ns | 23,572 ns | 25,275 ns |
-| `read_bytes`, aligned | little | 111 ns | 88.1 ns | 90.0 ns |
-| `read_bytes`, after one bit | little | 21,680 ns | 136 ns | 98.2 ns |
-| `write_var(7)` | little | 7,954 ns | 3,882 ns | 3,880 ns |
-| `write_var(32)` | little | 16,187 ns | 2,214 ns | 2,214 ns |
+| `read_var(1)` | big | 15,127 ns | 8,510 ns | 8,510 ns |
+| `read_var(7)` | big | 5,009 ns | 2,298 ns | 2,298 ns |
+| `read_var(32)` | big | 2,522 ns | 2,207 ns | 2,208 ns |
+| `read_unary0` | big | 32,604 ns | 19,880 ns | 20,151 ns |
+| `read_bytes`, aligned | big | 22.5 ns | 25.0 ns | 25.0 ns |
+| `read_bytes`, after one bit | big | 114.3 ns | 110.0 ns | 75.6 ns |
+| `write_var(7)` | big | 3,997 ns | 3,014 ns | 2,952 ns |
+| `write_var(32)` | big | 1,818 ns | 1,611 ns | 1,646 ns |
+| `read_var(1)` | little | 12,606 ns | 7,369 ns | 7,369 ns |
+| `read_var(7)` | little | 5,072 ns | 1,983 ns | 1,982 ns |
+| `read_var(32)` | little | 2,367 ns | 2,050 ns | 2,050 ns |
+| `read_unary0` | little | 31,210 ns | 15,582 ns | 15,781 ns |
+| `read_bytes`, aligned | little | 22.5 ns | 24.3 ns | 23.7 ns |
+| `read_bytes`, after one bit | little | 113.7 ns | 102.5 ns | 74.3 ns |
+| `write_var(7)` | little | 3,486 ns | 2,643 ns | 2,506 ns |
+| `write_var(32)` | little | 1,693 ns | 1,357 ns | 1,436 ns |
 
-Where this port is slower: everywhere. Whole bytes when no byte is begun come close, 1.3 times slower, since both
-copy them. Single bits are 1.4 to 1.7 times slower, unary codes 2.3 to 2.5, writes 1.2 to 7.3, and reads of 7 or 32
-bits 4.8 to 8.3. The worst are whole bytes after a byte begun, 160 to 230 times slower: the port reads them a bit at a
-time, where the crate shifts a byte at a time. Every read and write here goes one bit at a time, and the crate takes
-or puts as many bits of a byte as it can at once. The machine was shared with other work while it ran.
+Where this port is slower: almost everywhere, but by much less than before. Reads of 32 bits, writes of 32 bits and
+whole bytes after a byte begun are 1.0 to 1.2 times slower, since the port now takes and puts as many bits of a byte as
+fit at once, and shifts a byte at a time, as the crate does; with AVX2 the crate's shifted bytes get faster still, and
+the port is 1.5 times slower there. Reads and writes of 7 bits are 1.3 to 2.6 times slower, single bits 1.7 to 1.8 and
+unary codes 1.6 to 2.0, which still go a bit at a time. Whole bytes when no byte is begun are as fast as the crate,
+within the noise, since both copy them. Against the port before this change, on the same machine in the same runs,
+whole bytes after a byte begun are 170 times faster, reads and writes of 32 bits 3 to 4 times, reads of 7 bits 2
+times, and the rest the same. The machine was otherwise idle while it ran.
 
 ## FAQ
 

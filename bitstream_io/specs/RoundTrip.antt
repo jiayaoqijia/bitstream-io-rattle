@@ -7,12 +7,14 @@
 from Prim.Native.Nat use bit_and, suc, zero
 from RattleGenerated.Prelude use
     Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, leb, length, ltb, take, true, ℕ, ⊤,
-    inl, inr, ◌⊎◌, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌
+    inl, inr, ◌⊎◌, ◌&&◌, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌
 from Rattle.bitstream_io.specs use after_unary, after_var, read_var, unary, unary_bits, whole, bits_of, first, from_lsb, from_msb, lsb, msb, pack, padding, short, stream, value
-from native.Bits use bit_and-two-pow-sub-one, two-pow-le-two-pow
+from native.Bits use bit_and-two-pow-sub-one, two-pow-le-two-pow, two-pow-pos, test_bit_def, test_bit-mod-two-pow
 from native.List use drop-drop, drop-nil, get_elem?, get_or, get_or-append, get_or-replicate, take_left, drop_left,
-    take-length as take-all, set, length-append, length-replicate, replicate, replicate-append-replicate
-from native.Nat use div-div-eq-div-mul, mul_assoc, pow-suc
+    take-length as take-all, set, length-append, length-replicate, replicate, replicate-append-replicate, take-add
+from native.Nat use div-div-eq-div-mul, mul_assoc, pow-suc, pow-add, mod-add-div', mod-add-div, mod-lt, mod-eq_of_lt,
+    add-mul-mod_self_right, mul-add-mod_self_right, mul-add-div_right, add-mul-div_right, div-eq_of_lt, mul-le-mul_right,
+    add-mul, mul_comm, mul-lt-mul_of_pos_right, div-lt_iff_lt-mul
 from std.List use append-nil, append_assoc
 from std.Path use ap, refl, subst, sym, ◌∙◌
 
@@ -329,3 +331,262 @@ pack-stream-take big (suc n) (x ∷ B) le h =
     st ∙ ap (λ l. value big l ∷ pack big n (drop 8 (S ++ stream big B))) t
        ∙ ap (λ y. y ∷ pack big n (drop 8 (S ++ stream big B))) (value-bits_of big 8 x hx)
        ∙ ap (λ l. x ∷ pack big n l) d ∙ ap (λ l. x ∷ l) ih
+
+-- ---- Bits in pieces
+
+-- The bits of a number of a + b bits: its high a bits, then its low b bits.
+pub msb-split : (a b v : ℕ) → msb (a + b) v ≡ msb a (v / 2 ^ b) ++ msb b v
+msb-split zero b v = let e : zero + b ≡ b = omega in ap (λ n. msb n v) e
+msb-split (suc a) b v =
+    let e : suc a + b ≡ suc (a + b) = omega in
+    let ab : b + a ≡ a + b = omega in
+    let P : 2 ^ b * 2 ^ a ≡ 2 ^ (a + b) = sym (pow-add 2 b a) ∙ ap (λ n. 2 ^ n) ab in
+    let d : v / 2 ^ (a + b) ≡ v / 2 ^ b / 2 ^ a = ap (λ p. v / p) (sym P) ∙ sym (div-div-eq-div-mul v (2 ^ b) (2 ^ a)) in
+    ap (λ n. msb n v) e ∙ ap (λ y. y % 2 ∷ msb (a + b) v) d ∙ ap (λ t. v / 2 ^ b / 2 ^ a % 2 ∷ t) (msb-split a b v)
+
+-- The bits of a number of a + b bits, the lowest first: its low a bits, then the b bits above them.
+pub lsb-split : (a b v : ℕ) → lsb (a + b) v ≡ lsb a v ++ lsb b (v / 2 ^ a)
+lsb-split zero b v =
+    let e : zero + b ≡ b = omega in
+    let d : v ≡ v / 2 ^ zero = omega in
+    ap (λ n. lsb n v) e ∙ ap (lsb b) d
+lsb-split (suc a) b v =
+    let e : suc a + b ≡ suc (a + b) = omega in
+    let P : 2 * 2 ^ a ≡ 2 ^ suc a = omega (pow-suc 2 a) in
+    let d : v / 2 / 2 ^ a ≡ v / 2 ^ suc a = div-div-eq-div-mul v 2 (2 ^ a) ∙ ap (λ p. v / p) P in
+    ap (λ n. lsb n v) e ∙ ap (λ t. v % 2 ∷ t) (lsb-split a b (v / 2) ∙ ap (λ y. lsb a (v / 2) ++ lsb b y) d)
+
+bit-mod : (j m v : ℕ) → j < m → v % 2 ^ m / 2 ^ j % 2 ≡ v / 2 ^ j % 2
+bit-mod j m v h = grind (test_bit_def (v % 2 ^ m) j, test_bit_def v j, test_bit-mod-two-pow m v j)
+
+-- Bits above the k that are kept don't matter.
+pub msb-mod : (k m v : ℕ) → k ≤ m → msb k (v % 2 ^ m) ≡ msb k v
+msb-mod zero m v h = refl
+msb-mod (suc k) m v h =
+    ap (λ y. y ∷ msb k (v % 2 ^ m)) (bit-mod k m v (omega (h)))
+    ∙ ap (λ t. v / 2 ^ k % 2 ∷ t) (msb-mod k m v (omega (h)))
+
+pub lsb-mod : (k m v : ℕ) → k ≤ m → lsb k (v % 2 ^ m) ≡ lsb k v
+lsb-mod zero m v h = refl
+lsb-mod (suc k) zero v h = absurd (omega (h))
+lsb-mod (suc k) (suc m) v h =
+    let P = 2 ^ m in
+    let M : 2 ^ suc m ≡ P * 2 = pow-suc 2 m in
+    let r = v % 2 ^ suc m in
+    let q = v / 2 ^ suc m in
+    let dv : v ≡ r + q * P * 2 =
+      sym (mod-add-div' v (2 ^ suc m)) ∙ ap (λ X. r + q * X) M ∙ ap (λ y. r + y) (sym (mul_assoc q P 2)) in
+    let rl : r < P * 2 = omega (mod-lt v (two-pow-pos (suc m)), M) in
+    let e1 : v % 2 ≡ r % 2 = omega (dv) in
+    let h2 : v / 2 ≡ r / 2 + q * P = omega (dv) in
+    let e2 : v / 2 % P ≡ r / 2 =
+      ap (λ y. y % P) h2 ∙ add-mul-mod_self_right (r / 2) q P ∙ mod-eq_of_lt (omega (rl)) in
+    ap (λ y. y ∷ lsb k (r / 2)) (sym e1) ∙ ap (λ t. v % 2 ∷ lsb k t) (sym e2)
+    ∙ ap (λ t. v % 2 ∷ t) (lsb-mod k m (v / 2) (omega (h)))
+
+pub value-msb : (k v : ℕ) → from_msb (msb k v) ≡ v % 2 ^ k
+value-msb k v = ap from_msb (sym (msb-mod k k v (omega))) ∙ from_msb-msb k (v % 2 ^ k) (mod-lt v (two-pow-pos k))
+
+pub value-lsb : (k v : ℕ) → from_lsb (lsb k v) ≡ v % 2 ^ k
+value-lsb k v = ap from_lsb (sym (lsb-mod k k v (omega))) ∙ from_lsb-lsb k (v % 2 ^ k) (mod-lt v (two-pow-pos k))
+
+-- Two numbers side by side, as their bits.
+pub msb-join : (c n q p : ℕ) → p < 2 ^ n → msb (c + n) (q * 2 ^ n + p) ≡ msb c q ++ msb n p
+msb-join c n q p hp =
+    let w = q * 2 ^ n + p in
+    let d : w / 2 ^ n ≡ q = omega (mul-add-div_right (two-pow-pos n) q p, div-eq_of_lt hp) in
+    let m : w % 2 ^ n ≡ p = mul-add-mod_self_right q (2 ^ n) p ∙ mod-eq_of_lt hp in
+    msb-split c n w ∙ ap (λ y. msb c y ++ msb n w) d
+    ∙ ap (λ l. msb c q ++ l) (sym (msb-mod n n w (omega)) ∙ ap (msb n) m)
+
+pub lsb-join : (c n q p : ℕ) → q < 2 ^ c → lsb (c + n) (q + p * 2 ^ c) ≡ lsb c q ++ lsb n p
+lsb-join c n q p hq =
+    let w = q + p * 2 ^ c in
+    let d : w / 2 ^ c ≡ p = omega (add-mul-div_right q p (two-pow-pos c), div-eq_of_lt hq) in
+    let m : w % 2 ^ c ≡ q = add-mul-mod_self_right q p (2 ^ c) ∙ mod-eq_of_lt hq in
+    lsb-split c n w ∙ ap (λ l. l ++ lsb n (w / 2 ^ c)) (sym (lsb-mod c c w (omega)) ∙ ap (lsb c) m)
+    ∙ ap (λ y. lsb c q ++ lsb n y) d
+
+pub join-lt : (a b s t : ℕ) → a < 2 ^ s → b < 2 ^ t → a + b * 2 ^ s < 2 ^ (t + s)
+join-lt a b s t ha hb =
+    let le : (b + 1) * 2 ^ s ≤ 2 ^ t * 2 ^ s = mul-le-mul_right (2 ^ s) (omega (hb)) in
+    let d : (b + 1) * 2 ^ s ≡ b * 2 ^ s + 1 * 2 ^ s = add-mul b 1 (2 ^ s) in
+    omega (le, d, pow-add 2 t s, ha)
+
+-- A shift to the left that drops the high bits.
+pub mod-mul-pow : (a s t : ℕ) → a * 2 ^ s % 2 ^ (t + s) ≡ a % 2 ^ t * 2 ^ s
+mod-mul-pow a s t =
+    let T = 2 ^ t in
+    let S = 2 ^ s in
+    let r = a % T in
+    let q = a / T in
+    let ea : a ≡ r + T * q = sym (mod-add-div a T) in
+    let em : a * S ≡ r * S + q * (T * S) =
+      ap (λ y. y * S) ea ∙ add-mul r (T * q) S ∙ ap (λ y. r * S + y * S) (mul_comm T q) ∙ ap (λ y. r * S + y) (mul_assoc q T S) in
+    let lt : r * S < T * S = mul-lt-mul_of_pos_right (mod-lt a (two-pow-pos t)) (two-pow-pos s) in
+    ap (λ p. a * S % p) (pow-add 2 t s) ∙ ap (λ y. y % (T * S)) em ∙ add-mul-mod_self_right (r * S) q (T * S)
+    ∙ mod-eq_of_lt lt
+
+-- ---- Lists in pieces
+
+pub msb-take : (n k x : ℕ) (S : List ℕ) → n ≤ k → take n (msb k x ++ S) ≡ msb n (x / 2 ^ (k - n))
+msb-take n k x S h =
+    let e : k ≡ n + (k - n) = omega in
+    let A = msb n (x / 2 ^ (k - n)) in
+    let B = msb (k - n) x in
+    ap (λ l. take n (l ++ S)) (ap (λ m. msb m x) e ∙ msb-split n (k - n) x) ∙ ap (take n) (append_assoc A B S)
+    ∙ ap (λ m. take m (A ++ (B ++ S))) (sym (length-msb n (x / 2 ^ (k - n)))) ∙ take_left A (B ++ S)
+
+pub msb-drop : (u k x : ℕ) (S : List ℕ) → u ≤ k → drop u (msb k x ++ S) ≡ msb (k - u) x ++ S
+msb-drop u k x S h =
+    let e : k ≡ u + (k - u) = omega in
+    let A = msb u (x / 2 ^ (k - u)) in
+    let B = msb (k - u) x in
+    ap (λ l. drop u (l ++ S)) (ap (λ m. msb m x) e ∙ msb-split u (k - u) x) ∙ ap (drop u) (append_assoc A B S)
+    ∙ drop-length u A (B ++ S) (length-msb u (x / 2 ^ (k - u)))
+
+pub lsb-take : (n k x : ℕ) (S : List ℕ) → n ≤ k → take n (lsb k x ++ S) ≡ lsb n x
+lsb-take n k x S h =
+    let e : k ≡ n + (k - n) = omega in
+    let A = lsb n x in
+    let B = lsb (k - n) (x / 2 ^ n) in
+    ap (λ l. take n (l ++ S)) (ap (λ m. lsb m x) e ∙ lsb-split n (k - n) x) ∙ ap (take n) (append_assoc A B S)
+    ∙ ap (λ m. take m (A ++ (B ++ S))) (sym (length-lsb n x)) ∙ take_left A (B ++ S)
+
+pub lsb-drop : (u k x : ℕ) (S : List ℕ) → u ≤ k → drop u (lsb k x ++ S) ≡ lsb (k - u) (x / 2 ^ u) ++ S
+lsb-drop u k x S h =
+    let e : k ≡ u + (k - u) = omega in
+    let A = lsb u x in
+    let B = lsb (k - u) (x / 2 ^ u) in
+    ap (λ l. drop u (l ++ S)) (ap (λ m. lsb m x) e ∙ lsb-split u (k - u) x) ∙ ap (drop u) (append_assoc A B S)
+    ∙ drop-length u A (B ++ S) (length-lsb u x)
+
+pub take-past : (a m : ℕ) (A B : List ℕ) → length A ≡ a → take (a + m) (A ++ B) ≡ A ++ take m B
+take-past a m A B e =
+    take-add a m (A ++ B) ∙ ap (λ n. take n (A ++ B) ++ take m (drop n (A ++ B))) (sym e)
+    ∙ ap (λ l. l ++ take m (drop (length A) (A ++ B))) (take_left A B) ∙ ap (λ l. A ++ take m l) (drop_left A B)
+
+-- ---- Parts of bytes
+
+-- n bits of a byte x after its first u bits, big endian: a shift and a mask.
+pub part-big : (u n x : ℕ) (S : List ℕ) → u + n ≤ 8
+    → value true (take n (drop u (bits_of true 8 x ++ S))) ≡ x / 2 ^ (8 - u - n) % 2 ^ n
+part-big u n x S h =
+    ap (λ l. from_msb (take n l)) (msb-drop u 8 x S (omega (h)))
+    ∙ ap from_msb (msb-take n (8 - u) x S (omega (h))) ∙ value-msb n (x / 2 ^ (8 - u - n))
+
+-- n bits of a byte x after its first u bits, little endian: a shift and a mask.
+pub part-little : (u n x : ℕ) (S : List ℕ) → u + n ≤ 8
+    → value false (take n (drop u (bits_of false 8 x ++ S))) ≡ x / 2 ^ u % 2 ^ n
+part-little u n x S h =
+    ap (λ l. from_lsb (take n l)) (lsb-drop u 8 x S (omega (h)))
+    ∙ ap from_lsb (lsb-take n (8 - u) (x / 2 ^ u) S (omega (h))) ∙ value-lsb n (x / 2 ^ u)
+
+-- The first r bits of a byte x, big endian, are x >> (8 - r).
+pub first-bits-big : (r x : ℕ) → r ≤ 8 → x < 256 → value true (take r (bits_of true 8 x)) ≡ x / 2 ^ (8 - r)
+first-bits-big r x h hx =
+    let e : 8 - 0 - r ≡ 8 - r = omega in
+    let E : 2 ^ r * 2 ^ (8 - r) ≡ 256 = let s : r + (8 - r) ≡ 8 = omega (h) in sym (pow-add 2 r (8 - r)) ∙ ap (λ n. 2 ^ n) s in
+    let lt : x / 2 ^ (8 - r) < 2 ^ r = (div-lt_iff_lt-mul (two-pow-pos (8 - r))).1 (omega (hx, E)) in
+    ap (λ l. value true (take r l)) (sym (append-nil (bits_of true 8 x))) ∙ part-big 0 r x [] (omega (h))
+    ∙ ap (λ n. x / 2 ^ n % 2 ^ r) e ∙ mod-eq_of_lt lt
+
+-- The first r bits of a byte x, little endian, are x & (2 ^ r - 1).
+pub first-bits-little : (r x : ℕ) → r ≤ 8 → value false (take r (bits_of false 8 x)) ≡ bit_and x (2 ^ r - 1)
+first-bits-little r x h =
+    let e : x / 2 ^ 0 ≡ x = omega in
+    ap (λ l. value false (take r l)) (sym (append-nil (bits_of false 8 x))) ∙ part-little 0 r x [] (omega (h))
+    ∙ ap (λ y. y % 2 ^ r) e ∙ sym (bit_and-two-pow-sub-one r x)
+
+-- The byte across two bytes b0 and b1, after the first u bits of b0.
+pub across-big : (u b0 b1 : ℕ) (S : List ℕ) → u ≤ 8 → b1 < 256
+    → value true (take 8 (drop u (bits_of true 8 b0 ++ (bits_of true 8 b1 ++ S))))
+      ≡ b0 % 2 ^ (8 - u) * 2 ^ u + b1 / 2 ^ (8 - u)
+across-big u b0 b1 S h hb =
+    let a = b0 % 2 ^ (8 - u) in
+    let p = b1 / 2 ^ (8 - u) in
+    let E : 2 ^ u * 2 ^ (8 - u) ≡ 256 = let s : u + (8 - u) ≡ 8 = omega (h) in sym (pow-add 2 u (8 - u)) ∙ ap (λ n. 2 ^ n) s in
+    let hp : p < 2 ^ u = (div-lt_iff_lt-mul (two-pow-pos (8 - u))).1 (omega (hb, E)) in
+    let ha : a < 2 ^ (8 - u) = mod-lt b0 (two-pow-pos (8 - u)) in
+    let e8 : 8 ≡ (8 - u) + u = omega (h) in
+    let w = a * 2 ^ u + p in
+    let lw : w < 2 ^ ((8 - u) + u) = omega (join-lt p a u (8 - u) hp ha) in
+    let bits : take 8 (drop u (msb 8 b0 ++ (msb 8 b1 ++ S))) ≡ msb ((8 - u) + u) w =
+      ap (take 8) (msb-drop u 8 b0 (msb 8 b1 ++ S) h)
+      ∙ ap (λ n. take n (msb (8 - u) b0 ++ (msb 8 b1 ++ S))) e8
+      ∙ take-past (8 - u) u (msb (8 - u) b0) (msb 8 b1 ++ S) (length-msb (8 - u) b0)
+      ∙ ap (λ l. msb (8 - u) b0 ++ l) (msb-take u 8 b1 S h)
+      ∙ ap (λ l. l ++ msb u p) (sym (msb-mod (8 - u) (8 - u) b0 (omega)))
+      ∙ sym (msb-join (8 - u) u a p hp) in
+    ap from_msb bits ∙ value-msb ((8 - u) + u) w ∙ mod-eq_of_lt lw
+
+pub across-little : (u b0 b1 : ℕ) (S : List ℕ) → u ≤ 8 → b0 < 256
+    → value false (take 8 (drop u (bits_of false 8 b0 ++ (bits_of false 8 b1 ++ S))))
+      ≡ b0 / 2 ^ u + b1 % 2 ^ u * 2 ^ (8 - u)
+across-little u b0 b1 S h hb =
+    let a = b0 / 2 ^ u in
+    let p = b1 % 2 ^ u in
+    let E : 2 ^ (8 - u) * 2 ^ u ≡ 256 = let s : (8 - u) + u ≡ 8 = omega (h) in sym (pow-add 2 (8 - u) u) ∙ ap (λ n. 2 ^ n) s in
+    let ha : a < 2 ^ (8 - u) = (div-lt_iff_lt-mul (two-pow-pos u)).1 (omega (hb, E)) in
+    let hp : p < 2 ^ u = mod-lt b1 (two-pow-pos u) in
+    let e8 : 8 ≡ (8 - u) + u = omega (h) in
+    let w = a + p * 2 ^ (8 - u) in
+    let ew : u + (8 - u) ≡ (8 - u) + u = omega in
+    let lw : w < 2 ^ ((8 - u) + u) = subst (λ e. w < 2 ^ e) ew (join-lt a p (8 - u) u ha hp) in
+    let bits : take 8 (drop u (lsb 8 b0 ++ (lsb 8 b1 ++ S))) ≡ lsb ((8 - u) + u) w =
+      ap (take 8) (lsb-drop u 8 b0 (lsb 8 b1 ++ S) h)
+      ∙ ap (λ n. take n (lsb (8 - u) a ++ (lsb 8 b1 ++ S))) e8
+      ∙ take-past (8 - u) u (lsb (8 - u) a) (lsb 8 b1 ++ S) (length-lsb (8 - u) a)
+      ∙ ap (λ l. lsb (8 - u) a ++ l) (lsb-take u 8 b1 S h ∙ sym (lsb-mod u u b1 (omega)))
+      ∙ sym (lsb-join (8 - u) u a p ha) in
+    ap from_lsb bits ∙ value-lsb ((8 - u) + u) w ∙ mod-eq_of_lt lw
+
+-- A byte written after c bits q of a byte begun: the byte that they fill, and the c bits of x left.
+pub put-across-big : (c q x : ℕ) → c ≤ 8 → x < 256
+    → msb c q ++ msb 8 x ≡ msb 8 (q * 2 ^ (8 - c) + x / 2 ^ c) ++ msb c (x % 2 ^ c)
+put-across-big c q x h hx =
+    let p = x / 2 ^ c in
+    let E : 2 ^ (8 - c) * 2 ^ c ≡ 256 = let s : (8 - c) + c ≡ 8 = omega (h) in sym (pow-add 2 (8 - c) c) ∙ ap (λ n. 2 ^ n) s in
+    let hp : p < 2 ^ (8 - c) = (div-lt_iff_lt-mul (two-pow-pos c)).1 (omega (hx, E)) in
+    let e1 : 8 ≡ (8 - c) + c = omega (h) in
+    let e2 : c + (8 - c) ≡ 8 = omega (h) in
+    let sx : msb 8 x ≡ msb (8 - c) p ++ msb c (x % 2 ^ c) =
+      ap (λ m. msb m x) e1 ∙ msb-split (8 - c) c x ∙ ap (λ l. msb (8 - c) p ++ l) (sym (msb-mod c c x (omega))) in
+    ap (λ l. msb c q ++ l) sx ∙ sym (append_assoc (msb c q) (msb (8 - c) p) (msb c (x % 2 ^ c)))
+    ∙ ap (λ l. l ++ msb c (x % 2 ^ c)) (sym (msb-join c (8 - c) q p hp) ∙ ap (λ m. msb m (q * 2 ^ (8 - c) + p)) e2)
+
+pub put-across-little : (c q x : ℕ) → c ≤ 8 → q < 2 ^ c
+    → lsb c q ++ lsb 8 x ≡ lsb 8 (q + x % 2 ^ (8 - c) * 2 ^ c) ++ lsb c (x / 2 ^ (8 - c))
+put-across-little c q x h hq =
+    let a = x % 2 ^ (8 - c) in
+    let e1 : 8 ≡ (8 - c) + c = omega (h) in
+    let e2 : c + (8 - c) ≡ 8 = omega (h) in
+    let sx : lsb 8 x ≡ lsb (8 - c) a ++ lsb c (x / 2 ^ (8 - c)) =
+      ap (λ m. lsb m x) e1 ∙ lsb-split (8 - c) c x ∙ ap (λ l. l ++ lsb c (x / 2 ^ (8 - c))) (sym (lsb-mod (8 - c) (8 - c) x (omega))) in
+    ap (λ l. lsb c q ++ l) sx ∙ sym (append_assoc (lsb c q) (lsb (8 - c) a) (lsb c (x / 2 ^ (8 - c))))
+    ∙ ap (λ l. l ++ lsb c (x / 2 ^ (8 - c))) (sym (lsb-join c (8 - c) q a hq) ∙ ap (λ m. lsb m (q + a * 2 ^ c)) e2)
+
+-- The value of bits in two pieces.
+pub from_msb-append : (A B : List ℕ) → from_msb (A ++ B) ≡ from_msb A * 2 ^ length B + from_msb B
+from_msb-append [] B = let e : from_msb B ≡ 0 * 2 ^ length B + from_msb B = omega in e
+from_msb-append (a ∷ A) B =
+    let ih = from_msb-append A B in
+    let X = 2 ^ length A in
+    let Y = 2 ^ length B in
+    let l : length (A ++ B) ≡ length A + length B = length-append A B in
+    let m : a * (X * Y) ≡ a * X * Y = sym (mul_assoc a X Y) in
+    let d : from_msb (a ∷ A) * Y ≡ a * X * Y + from_msb A * Y = add-mul (a * X) (from_msb A) Y in
+    let st : from_msb ((a ∷ A) ++ B) ≡ a * 2 ^ length (A ++ B) + from_msb (A ++ B) = refl in
+    st ∙ ap (λ n. a * 2 ^ n + from_msb (A ++ B)) l ∙ ap (λ y. a * y + from_msb (A ++ B)) (pow-add 2 (length A) (length B))
+    ∙ omega (ih, m, d)
+
+pub from_lsb-append : (A B : List ℕ) → from_lsb (A ++ B) ≡ from_lsb A + 2 ^ length A * from_lsb B
+from_lsb-append [] B = let e : from_lsb B ≡ 0 + 1 * from_lsb B = omega in e
+from_lsb-append (a ∷ A) B =
+    let ih = from_lsb-append A B in
+    let F = from_lsb B in
+    let m : 2 * (2 ^ length A * F) ≡ 2 ^ suc (length A) * F =
+      sym (mul_assoc 2 (2 ^ length A) F) ∙ ap (λ y. y * F) (mul_comm 2 (2 ^ length A) ∙ sym (pow-suc 2 (length A))) in
+    let st : from_lsb ((a ∷ A) ++ B) ≡ a + 2 * from_lsb (A ++ B) = refl in
+    let rh : from_lsb (a ∷ A) + 2 ^ length (a ∷ A) * F ≡ a + 2 * from_lsb A + 2 ^ suc (length A) * F = refl in
+    omega (st, ih, m, rh)
